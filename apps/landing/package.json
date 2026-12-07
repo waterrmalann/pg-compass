@@ -1,7 +1,7 @@
 {
   "name": "@pg-compass/landing",
   "type": "module",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
