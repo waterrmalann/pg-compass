@@ -66,6 +66,7 @@ import type {
   CancelQueryParams,
   CancelQueryResult,
   ConstraintInfo,
+  DeleteRowParams,
   DeleteRowsParams,
   DeleteRowsResult,
   ExportDataParams,
@@ -247,6 +248,9 @@ const tableDataApi = {
     params: DeleteRowsParams,
   ): Promise<IpcResult<DeleteRowsResult>> =>
     ipcRenderer.invoke(TableDataChannels.DELETE_ROWS, params),
+
+  deleteRow: (params: DeleteRowParams): Promise<IpcResult<void>> =>
+    ipcRenderer.invoke(TableDataChannels.DELETE_ROW, params),
 
   searchForeignKey: (
     params: SearchForeignKeyParams,

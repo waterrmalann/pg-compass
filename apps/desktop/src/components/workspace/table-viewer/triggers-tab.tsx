@@ -15,6 +15,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useSettings } from "@/hooks/use-settings";
+import { toastSuccessWithUndo, type UndoOutcome } from "@/lib/undo-toast";
 import type { TriggerInfo } from "@/shared/types/table-data";
 
 interface TriggersTabProps {
@@ -113,7 +114,28 @@ export function TriggersTab({
       return;
     }
     setTriggers(result.data);
-    toast.success(enabled ? "Trigger enabled" : "Trigger disabled");
+    toastSuccessWithUndo(enabled ? "Trigger enabled" : "Trigger disabled", {
+      undo: () => setTriggerBack(trigger, !enabled),
+      undoneMessage: enabled ? "Trigger disabled" : "Trigger enabled",
+    });
+  }
+
+  async function setTriggerBack(
+    trigger: TriggerInfo,
+    enabled: boolean,
+  ): Promise<UndoOutcome> {
+    const result = await globalThis.window.tableDataApi.toggleTrigger({
+      connectionId,
+      schema,
+      table,
+      trigger: trigger.name,
+      enabled,
+    });
+    if (!result.success || !result.data) {
+      return { ok: false, error: result.error };
+    }
+    setTriggers(result.data);
+    return { ok: true };
   }
 
   if (loading && triggers.length === 0) {

@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { toastSuccessWithUndo, type UndoOutcome } from "@/lib/undo-toast";
 import type {
   ColumnInfo,
   UpdateRowFieldChange,
@@ -56,6 +57,8 @@ export interface RowEditDialogProps {
   mode?: RowEditorMode;
   /** Called with the saved row (from `RETURNING *`). */
   onRowUpdated: (row: Record<string, unknown>) => void;
+  /** Called when Undo removes a row this dialog inserted. */
+  onRowDeleted?: () => void;
   onClose: () => void;
 }
 
@@ -154,6 +157,99 @@ export function RowEditDialog(props: Readonly<RowEditDialogProps>) {
     props.onClose();
   }
 
+  /**
+   * Writes back the original value of every field this save changed. Undo
+   * overwrites any change made to those fields since.
+   */
+  async function restoreChangedFields(
+    changedNames: string[],
+  ): Promise<UndoOutcome> {
+    const restoreChanges: UpdateRowFieldChange[] = [];
+    for (const col of changedNames) {
+      const colInfo = editableColumns.find((c) => c.name === col)!;
+      const original = row[col];
+      if (original === null || original === undefined) {
+        restoreChanges.push({
+          column: col,
+          pgCast: colInfo.enumPgCast ?? colInfo.dataType,
+          newValue: null,
+          setNull: true,
+        });
+        continue;
+      }
+      const validation = editors.get(col)!.validate(initialInputs.get(col)!);
+      if (!validation.ok) return { ok: false, error: validation.error };
+      restoreChanges.push({
+        column: col,
+        pgCast: validation.result.pgCast,
+        newValue: validation.result.value,
+        setNull: false,
+      });
+    }
+
+    const response = await globalThis.window.tableDataApi.updateRow({
+      connectionId: props.connectionId,
+      schema: props.schema,
+      table: props.table,
+      pkColumns: props.primaryKey,
+      pkValues: props.pkValues ?? [],
+      changes: restoreChanges,
+    });
+    if (!response.success || !response.data) {
+      return { ok: false, error: response.error ?? "Unknown error" };
+    }
+    props.onRowUpdated(response.data.row);
+    return { ok: true };
+  }
+
+  /** Deletes the row this dialog just inserted, found by its primary key. */
+  async function deleteInsertedRow(pkValues: unknown[]): Promise<UndoOutcome> {
+    const response = await globalThis.window.tableDataApi.deleteRow({
+      connectionId: props.connectionId,
+      schema: props.schema,
+      table: props.table,
+      pkColumns: props.primaryKey,
+      pkValues,
+    });
+    if (!response.success) {
+      return { ok: false, error: response.error ?? "Unknown error" };
+    }
+    props.onRowDeleted?.();
+    return { ok: true };
+  }
+
+  function announceSaved(savedRow: Record<string, unknown>) {
+    if (!isInsert) {
+      const changedNames = changedColumns.map(([col]) => col);
+      const message =
+        changeCount === 1
+          ? "Row updated"
+          : `${String(changeCount)} fields updated`;
+      toastSuccessWithUndo(message, {
+        undo: () => restoreChangedFields(changedNames),
+        undoneMessage:
+          changeCount === 1
+            ? "Restored the previous value"
+            : "Restored the previous values",
+      });
+      return;
+    }
+
+    // Without a primary key the new row can't be found again to remove it.
+    const insertedPkValues = props.primaryKey.map((col) => savedRow[col]);
+    const canUndoInsert =
+      props.primaryKey.length > 0 &&
+      insertedPkValues.every((value) => value !== null && value !== undefined);
+    if (!canUndoInsert) {
+      toast.success("Row inserted");
+      return;
+    }
+    toastSuccessWithUndo("Row inserted", {
+      undo: () => deleteInsertedRow(insertedPkValues),
+      undoneMessage: "Removed the inserted row",
+    });
+  }
+
   async function handleSave() {
     if (savingRef.current) return;
     if (!isInsert && changeCount === 0) return;
@@ -219,13 +315,7 @@ export function RowEditDialog(props: Readonly<RowEditDialogProps>) {
         return;
       }
       props.onRowUpdated(response.data.row);
-      toast.success(
-        isInsert
-          ? "Row inserted"
-          : changeCount === 1
-            ? "Row updated"
-            : `${String(changeCount)} fields updated`,
-      );
+      announceSaved(response.data.row);
       props.onClose();
     } catch (err) {
       toast.error(isInsert ? "Insert failed" : "Update failed", {

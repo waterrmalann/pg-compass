@@ -44,6 +44,7 @@ import type {
   ConnectionConfig,
   DatabaseSchema,
 } from "@/shared/types/connection";
+import { UNDO_TOAST_DURATION_MS } from "@/lib/undo-toast";
 import { buildConnectionString } from "./connection-string";
 import { SchemaTreeNode } from "./schema-tree-node";
 
@@ -66,7 +67,8 @@ export function ConnectionItem({
   searchSchemas,
   searchActive = false,
 }: Readonly<ConnectionItemProps>) {
-  const { remove, toggleFavourite, testConnection } = useConnections();
+  const { remove, hide, unhide, toggleFavourite, testConnection } =
+    useConnections();
   const {
     schemaCache,
     refreshSchemaTree,
@@ -84,7 +86,6 @@ export function ConnectionItem({
     Record<string, boolean>
   >({});
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const schemas: DatabaseSchema[] = searchActive
     ? (searchSchemas ?? [])
     : (schemaCache[connection.id] ?? []);
@@ -239,18 +240,41 @@ export function ConnectionItem({
     ));
   }
 
-  async function handleConfirmDelete() {
-    setDeleting(true);
-    const ok = await remove(connection.id);
-    if (ok) {
-      onConnectedChange(false);
-      closeConnectionTabs(connection.id);
-      toast.success(`Deleted "${connection.label}"`);
-      setDeleteOpen(false);
-    } else {
-      toast.error(`Failed to delete "${connection.label}"`);
+  /**
+   * Hides the connection at once and deletes it only when the toast closes,
+   * so Undo just shows it again. The saved secrets never leave the main
+   * process. This item unmounts while hidden, so the toast callbacks use only
+   * values captured here and the provider's functions.
+   */
+  function handleConfirmDelete() {
+    const id = connection.id;
+    const label = connection.label;
+    let settled = false;
+
+    async function commitDelete(): Promise<void> {
+      if (settled) return;
+      settled = true;
+      const ok = await remove(id);
+      if (!ok) toast.error(`Failed to delete "${label}"`);
     }
-    setDeleting(false);
+
+    function undoDelete(): void {
+      if (settled) return;
+      settled = true;
+      unhide(id);
+      toast.success(`Restored "${label}"`);
+    }
+
+    setDeleteOpen(false);
+    onConnectedChange(false);
+    closeConnectionTabs(id);
+    hide(id);
+    toast.success(`Deleted "${label}"`, {
+      duration: UNDO_TOAST_DURATION_MS,
+      action: { label: "Undo", onClick: undoDelete },
+      onAutoClose: () => void commitDelete(),
+      onDismiss: () => void commitDelete(),
+    });
   }
 
   async function handleCopyConnectionString() {
@@ -520,10 +544,7 @@ export function ConnectionItem({
           {renderSchemaTree()}
         </div>
       )}
-      <Dialog
-        open={deleteOpen}
-        onOpenChange={(open) => !deleting && setDeleteOpen(open)}
-      >
+      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Delete saved connection?</DialogTitle>
@@ -538,7 +559,6 @@ export function ConnectionItem({
               type="button"
               variant="outline"
               size="sm"
-              disabled={deleting}
               onClick={() => setDeleteOpen(false)}
             >
               Cancel
@@ -547,10 +567,8 @@ export function ConnectionItem({
               type="button"
               variant="destructive"
               size="sm"
-              disabled={deleting}
-              onClick={() => void handleConfirmDelete()}
+              onClick={handleConfirmDelete}
             >
-              {deleting ? <Loader2 className="animate-spin" /> : null}
               Delete saved connection
             </Button>
           </DialogFooter>

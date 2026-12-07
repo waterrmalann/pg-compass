@@ -173,6 +173,7 @@ export function AddDataDropdown({
           onRowUpdated={() => {
             onDataChanged();
           }}
+          onRowDeleted={onDataChanged}
           onClose={() => setInsertOpen(false)}
         />
       ) : null}

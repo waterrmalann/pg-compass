@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import type {
+  DeleteRowParams,
   DeleteRowsParams,
   DeleteRowsResult,
   InsertRowParams,
@@ -414,5 +415,26 @@ export async function deleteRows(
       await client.query("ROLLBACK").catch(() => undefined);
       throw error;
     }
+  });
+}
+
+/**
+ * Deletes the single row identified by its primary key. Used to undo an
+ * insert, so a key that matches no row, or more than one (an inherited child
+ * table), rolls back instead of deleting.
+ */
+export async function deleteRow(params: DeleteRowParams): Promise<void> {
+  const settings = getSettings();
+  if (settings.general.readOnlyMode) {
+    throw new Error("Cannot delete row: read-only mode is enabled.");
+  }
+
+  await withPoolClient(params.connectionId, async (client) => {
+    const qualifiedTable = `${quoteIdent(params.schema)}.${quoteIdent(params.table)}`;
+    const whereClause = params.pkColumns
+      .map((col, i) => `${quoteIdent(col)} = $${i + 1}`)
+      .join(" AND ");
+    const sql = `DELETE FROM ${qualifiedTable} WHERE ${whereClause} RETURNING *`;
+    await updateSingleRow(client, sql, params.pkValues, "row delete");
   });
 }

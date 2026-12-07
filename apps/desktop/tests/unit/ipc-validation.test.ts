@@ -5,6 +5,7 @@ import {
   validateBackupRestoreInput,
   validateConnectionInput,
   validateCreateRoleInput,
+  validateDeleteRowParams,
   validateDeleteRowsParams,
   validateDropRoleInput,
   validateExportDataParams,
@@ -226,6 +227,27 @@ describe("IPC runtime validation", () => {
     expect(() =>
       validatePreviewQuerySqlParams({ ...params, sql: "SELECT 1" }),
     ).toThrow(/previewQuerySql.sql is not allowed/);
+  });
+
+  it("accepts a single-row delete only with a matching primary key", () => {
+    const base = { connectionId: "connection", schema: "app", table: "t" };
+    expect(
+      validateDeleteRowParams({ ...base, pkColumns: ["id"], pkValues: [1] }),
+    ).toMatchObject({ pkValues: [1] });
+    expect(() =>
+      validateDeleteRowParams({ ...base, pkColumns: [], pkValues: [] }),
+    ).toThrow(/deleteRow.pkColumns must not be empty/);
+    expect(() =>
+      validateDeleteRowParams({ ...base, pkColumns: ["id"], pkValues: [] }),
+    ).toThrow(/deleteRow.pkValues must match/);
+    expect(() =>
+      validateDeleteRowParams({
+        ...base,
+        pkColumns: ["id"],
+        pkValues: [1],
+        filter: "TRUE",
+      }),
+    ).toThrow(/filter is not allowed/);
   });
 
   it("accepts a delete filter string and nothing else", () => {

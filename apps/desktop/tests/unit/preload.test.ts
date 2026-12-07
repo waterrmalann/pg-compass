@@ -167,6 +167,7 @@ describe("preload API contract", () => {
       ["updateCell", "table-data:update-cell"],
       ["updateRow", "table-data:update-row"],
       ["deleteRows", "table-data:delete-rows"],
+      ["deleteRow", "table-data:delete-row"],
       ["searchForeignKey", "table-data:search-fk"],
     ];
     const cases: InvokeCase[] = channels.map(([method, channel]) => [

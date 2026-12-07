@@ -5,6 +5,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { toast } from "sonner";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { RowEditDialog } from "@/components/workspace/table-viewer/row-edit-dialog";
 import { registerDefaultRenderers } from "@/components/workspace/renderers/default-renderers";
@@ -14,6 +15,20 @@ import {
   type TypeEditorProps,
 } from "@/components/workspace/renderers/edit-registry";
 import type { ColumnInfo } from "@/shared/types/table-data";
+
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+
+/** The options of the most recent success toast with `message`. */
+function lastSuccessToastOptions(message: string) {
+  const calls = vi
+    .mocked(toast.success)
+    .mock.calls.filter(([text]) => text === message);
+  return calls.at(-1)?.[1] as unknown as
+    | { action?: { onClick: () => void } }
+    | undefined;
+}
 
 beforeAll(() => {
   try {
@@ -162,6 +177,62 @@ describe("RowEditDialog", () => {
       ],
     });
     await waitFor(() => expect(onRowUpdated).toHaveBeenCalled());
+  });
+
+  it("Undo writes back the original values of the changed fields", async () => {
+    const { fn } = setupUpdateRowMock();
+    const onRowUpdated = vi.fn();
+    render(
+      <RowEditDialog
+        columns={columns}
+        row={{ ...row, profile_note: null }}
+        primaryKey={["id"]}
+        pkValues={[1]}
+        schema="app"
+        table="users"
+        connectionId="c1"
+        onRowUpdated={onRowUpdated}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.change(
+      screen.getByTestId("row-field-display_name").querySelector("input")!,
+      { target: { value: "Alice 2" } },
+    );
+    fireEvent.change(
+      screen
+        .getByTestId("row-field-profile_note")
+        .querySelector("textarea, input")!,
+      { target: { value: "note" } },
+    );
+    fireEvent.click(screen.getByTestId("row-editor-save"));
+    await waitFor(() => expect(fn).toHaveBeenCalledTimes(1));
+
+    lastSuccessToastOptions("2 fields updated")!.action!.onClick();
+
+    await waitFor(() => expect(fn).toHaveBeenCalledTimes(2));
+    expect(fn).toHaveBeenLastCalledWith({
+      connectionId: "c1",
+      schema: "app",
+      table: "users",
+      pkColumns: ["id"],
+      pkValues: [1],
+      changes: [
+        {
+          column: "display_name",
+          pgCast: "varchar",
+          newValue: "Alice",
+          setNull: false,
+        },
+        {
+          column: "profile_note",
+          pgCast: "text",
+          newValue: null,
+          setNull: true,
+        },
+      ],
+    });
+    await waitFor(() => expect(onRowUpdated).toHaveBeenCalledTimes(2));
   });
 
   it("revert clears one field's draft without affecting the other", () => {
@@ -483,6 +554,70 @@ describe("RowEditDialog — insert mode", () => {
       ],
     });
     await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  it("Undo deletes the inserted row by its primary key", async () => {
+    const insertRow = vi.fn(async () => ({
+      success: true,
+      data: { row: { id: 99, display_name: "New", login_count: 0 } },
+    }));
+    const deleteRow = vi.fn(async () => ({ success: true, data: undefined }));
+    Object.defineProperty(globalThis.window, "tableDataApi", {
+      configurable: true,
+      value: { insertRow, deleteRow },
+    });
+    const onRowDeleted = vi.fn();
+    render(
+      <RowEditDialog
+        mode="insert"
+        columns={columns}
+        row={{}}
+        primaryKey={["id"]}
+        schema="app"
+        table="users"
+        connectionId="c1"
+        onRowUpdated={() => {}}
+        onRowDeleted={onRowDeleted}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("row-editor-save"));
+    await waitFor(() => expect(insertRow).toHaveBeenCalledTimes(1));
+
+    lastSuccessToastOptions("Row inserted")!.action!.onClick();
+
+    await waitFor(() =>
+      expect(deleteRow).toHaveBeenCalledWith({
+        connectionId: "c1",
+        schema: "app",
+        table: "users",
+        pkColumns: ["id"],
+        pkValues: [99],
+      }),
+    );
+    await waitFor(() => expect(onRowDeleted).toHaveBeenCalled());
+  });
+
+  it("offers no Undo for an insert into a table without a primary key", async () => {
+    const { fn } = setupInsertRowMock();
+    render(
+      <RowEditDialog
+        mode="insert"
+        columns={columns}
+        row={{}}
+        primaryKey={[]}
+        schema="app"
+        table="log"
+        connectionId="c1"
+        onRowUpdated={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("row-editor-save"));
+    await waitFor(() => expect(fn).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenLastCalledWith("Row inserted"),
+    );
   });
 
   it("inserts with an empty change set when nothing is filled in", async () => {

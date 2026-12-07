@@ -1,9 +1,25 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { toast } from "sonner";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { EditableCell } from "@/components/workspace/table-viewer/editable-cell";
 import { registerDefaultRenderers } from "@/components/workspace/renderers/default-renderers";
 import { registerDefaultEditors } from "@/components/workspace/renderers/edit-registry";
 import type { ColumnInfo } from "@/shared/types/table-data";
+
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+
+/** Clicks Undo on the most recent success toast that offered one. */
+function clickUndoOnLastToast() {
+  const withUndo = vi
+    .mocked(toast.success)
+    .mock.calls.filter(([, options]) => options?.action);
+  const options = withUndo.at(-1)?.[1] as unknown as {
+    action: { onClick: () => void };
+  };
+  options.action.onClick();
+}
 
 beforeAll(() => {
   // The component needs display renderers and cell editors. Registering is
@@ -208,6 +224,45 @@ describe("EditableCell edit dialog", () => {
       setNull: false,
     });
     expect(onRowUpdated).toHaveBeenCalledWith({ id: 1, display_name: "Saved" });
+  });
+
+  it("Undo writes back the value the cell had before the save", async () => {
+    const updateCell = mockUpdateCell();
+    const onRowUpdated = vi.fn();
+    openEditor(loginCountCol, 5, onRowUpdated);
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "9" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(updateCell).toHaveBeenCalledTimes(1));
+
+    clickUndoOnLastToast();
+
+    await waitFor(() => expect(updateCell).toHaveBeenCalledTimes(2));
+    expect(updateCell).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        pkValues: [1],
+        column: "login_count",
+        newValue: 5,
+        setNull: false,
+      }),
+    );
+    await waitFor(() => expect(onRowUpdated).toHaveBeenCalledTimes(2));
+  });
+
+  it("Undo writes NULL back when the cell was NULL", async () => {
+    const updateCell = mockUpdateCell();
+    openEditor(loginCountCol, null);
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "9" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(updateCell).toHaveBeenCalledTimes(1));
+
+    clickUndoOnLastToast();
+
+    await waitFor(() => expect(updateCell).toHaveBeenCalledTimes(2));
+    expect(updateCell).toHaveBeenLastCalledWith(
+      expect.objectContaining({ newValue: null, setNull: true }),
+    );
   });
 
   it("saves with Enter", async () => {

@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -28,6 +29,13 @@ interface ConnectionContextValue {
   ) => Promise<ConnectionConfig | null>;
   /** Delete a connection and refresh the list. */
   remove: (id: string) => Promise<boolean>;
+  /**
+   * Hide a connection from `connections` without deleting it, so a delete can
+   * wait for its Undo window. `remove` or `unhide` ends the wait.
+   */
+  hide: (id: string) => void;
+  /** Show a hidden connection again (Undo of a pending delete). */
+  unhide: (id: string) => void;
   /** Toggle favourite status and refresh the list. */
   toggleFavourite: (id: string) => Promise<void>;
   /** Test a connection. Returns true if successful, or an error string. */
@@ -44,13 +52,47 @@ const ConnectionContext = createContext<ConnectionContextValue | null>(null);
 export function ConnectionProvider({
   children,
 }: Readonly<{ children: ReactNode }>) {
-  const [connections, setConnections] = useState<ConnectionConfig[]>([]);
+  const [allConnections, setAllConnections] = useState<ConnectionConfig[]>([]);
+  const [hiddenIds, setHiddenIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+
+  const connections = useMemo(
+    () => allConnections.filter((c) => !hiddenIds.includes(c.id)),
+    [allConnections, hiddenIds],
+  );
+
+  // A delete waiting for its Undo window must still happen if the window
+  // closes first, so the pending ids are deleted on unload.
+  const hiddenIdsRef = useRef<string[]>([]);
+  useEffect(
+    function trackHiddenIds() {
+      hiddenIdsRef.current = hiddenIds;
+    },
+    [hiddenIds],
+  );
+  useEffect(function deletePendingOnUnload() {
+    function handleBeforeUnload() {
+      for (const id of hiddenIdsRef.current) {
+        void globalThis.window.connectionApi.delete(id);
+      }
+    }
+    globalThis.window.addEventListener("beforeunload", handleBeforeUnload);
+    return () =>
+      globalThis.window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, []);
+
+  const hide = useCallback((id: string) => {
+    setHiddenIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  }, []);
+
+  const unhide = useCallback((id: string) => {
+    setHiddenIds((prev) => prev.filter((hiddenId) => hiddenId !== id));
+  }, []);
 
   const refresh = useCallback(async () => {
     const result = await globalThis.window.connectionApi.getAll();
     if (result.success && result.data) {
-      setConnections(result.data);
+      setAllConnections(result.data);
     }
     setLoading(false);
   }, []);
@@ -92,13 +134,12 @@ export function ConnectionProvider({
   const remove = useCallback(
     async (id: string): Promise<boolean> => {
       const result = await globalThis.window.connectionApi.delete(id);
-      if (result.success) {
-        await refresh();
-        return true;
-      }
-      return false;
+      if (result.success) await refresh();
+      // On success the refreshed list no longer has it; on failure it shows again.
+      unhide(id);
+      return result.success;
     },
-    [refresh],
+    [refresh, unhide],
   );
 
   const toggleFavourite = useCallback(
@@ -141,6 +182,8 @@ export function ConnectionProvider({
       create,
       update,
       remove,
+      hide,
+      unhide,
       toggleFavourite,
       testConnection,
       getSchemaTree,
@@ -152,6 +195,8 @@ export function ConnectionProvider({
       create,
       update,
       remove,
+      hide,
+      unhide,
       toggleFavourite,
       testConnection,
       getSchemaTree,

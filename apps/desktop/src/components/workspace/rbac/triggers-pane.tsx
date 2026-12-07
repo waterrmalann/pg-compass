@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/table";
 import { useLatestRequest } from "@/hooks/use-latest-request";
 import { useSettings } from "@/hooks/use-settings";
+import { toastSuccessWithUndo, type UndoOutcome } from "@/lib/undo-toast";
 import { cn } from "@/lib/utils";
 import type { PgTriggerInfo } from "@/shared/types/roles";
 import { ErrorState, LoadingState, ReadOnlyNotice, unwrap } from "./shared";
@@ -136,14 +137,34 @@ export function TriggersPane({
       });
       return;
     }
-    toast.success(
+    toastSuccessWithUndo(
       `${enabled ? "Enabled" : "Disabled"} trigger "${trigger.triggerName}"`,
+      {
+        undo: () => setTriggersBack([trigger], !enabled),
+        undoneMessage: `${enabled ? "Disabled" : "Enabled"} trigger "${trigger.triggerName}"`,
+      },
     );
     reload();
   }
 
+  /** Undo of a toggle: sets the given triggers back and reloads the list. */
+  async function setTriggersBack(
+    changed: PgTriggerInfo[],
+    enabled: boolean,
+  ): Promise<UndoOutcome> {
+    const results = await Promise.all(
+      changed.map((trigger) => setTriggerEnabled(trigger, enabled)),
+    );
+    reload();
+    const failure = results.find((result) => !result.ok);
+    if (failure) return { ok: false, error: failure.error };
+    return { ok: true };
+  }
+
   async function handleToggleAll(enabled: boolean) {
     setToggleAllTarget(null);
+    // Undo only flips back the triggers this toggle actually changed.
+    const changed = triggers.filter((trigger) => trigger.enabled !== enabled);
     setBusy(true);
     const results = await Promise.all(
       triggers.map((trigger) => setTriggerEnabled(trigger, enabled)),
@@ -154,9 +175,15 @@ export function TriggersPane({
     const verb = enabled ? "enable" : "disable";
     const failures = results.filter((result) => !result.ok);
     if (failures.length === 0) {
-      toast.success(
-        `${enabled ? "Enabled" : "Disabled"} ${results.length} trigger${results.length === 1 ? "" : "s"} in ${database}`,
-      );
+      const message = `${enabled ? "Enabled" : "Disabled"} ${results.length} trigger${results.length === 1 ? "" : "s"} in ${database}`;
+      if (changed.length === 0) {
+        toast.success(message);
+        return;
+      }
+      toastSuccessWithUndo(message, {
+        undo: () => setTriggersBack(changed, !enabled),
+        undoneMessage: `Restored ${changed.length} trigger${changed.length === 1 ? "" : "s"}`,
+      });
       return;
     }
     toast.error(

@@ -21,6 +21,7 @@ import {
 import { exportData, previewQuerySql, sqlDump } from "./table-data-export";
 import { importData } from "./table-data-import";
 import {
+  deleteRow,
   deleteRows,
   insertRow,
   updateCell,
@@ -29,6 +30,7 @@ import {
 import { searchForeignKey } from "./table-data-fk";
 import {
   validateCancelQueryParams,
+  validateDeleteRowParams,
   validateDeleteRowsParams,
   validateExecuteQueryParams,
   validateExportDataParams,
@@ -424,6 +426,19 @@ export function registerTableDataHandlers(): void {
         return { success: true, data };
       } catch (err) {
         return toDataQueryFailure(err);
+      }
+    },
+  );
+
+  registerIpcHandler(
+    TableDataChannels.DELETE_ROW,
+    async (_event, rawParams: unknown) => {
+      try {
+        const params = validateDeleteRowParams(rawParams);
+        await deleteRow(params);
+        return { success: true, data: undefined };
+      } catch (err) {
+        return { success: false, error: (err as Error).message };
       }
     },
   );

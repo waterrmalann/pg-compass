@@ -397,13 +397,20 @@ export function DataTab({
   const handleRowUpdated = useCallback(
     (rowIndex: number, row: Record<string, unknown>) => {
       setRows((prev) => {
-        if (rowIndex < 0 || rowIndex >= prev.length) return prev;
+        const current = prev[rowIndex];
+        if (!current) return prev;
+        // An Undo can land after the page changed: never overwrite a
+        // different row that now sits at this index.
+        const samePrimaryKey = (primaryKey ?? []).every(
+          (col) => JSON.stringify(current[col]) === JSON.stringify(row[col]),
+        );
+        if (!samePrimaryKey) return prev;
         const next = prev.slice();
         next[rowIndex] = row;
         return next;
       });
     },
-    [],
+    [primaryKey],
   );
 
   const editContext = useMemo<EditContext>(

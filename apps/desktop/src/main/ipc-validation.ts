@@ -48,6 +48,7 @@ import type {
   ToggleTriggerParams,
   UpdateCellParams,
   UpdateRowParams,
+  DeleteRowParams,
 } from "../shared/types/table-data";
 import { serialize } from "node:v8";
 
@@ -829,6 +830,13 @@ export function validateUpdateRowParams(value: unknown): UpdateRowParams {
     }
   });
   return value as UpdateRowParams;
+}
+
+export function validateDeleteRowParams(value: unknown): DeleteRowParams {
+  assertSerializedSize(value, "deleteRow");
+  const params = asRecord(value, "deleteRow");
+  validateRowIdentity(params, "deleteRow", []);
+  return value as DeleteRowParams;
 }
 
 export function validateDeleteRowsParams(value: unknown): DeleteRowsParams {

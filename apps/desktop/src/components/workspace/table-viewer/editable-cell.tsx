@@ -47,6 +47,7 @@ import {
   StructuredValueEditor,
 } from "@/components/workspace/renderers/structured-value-editor";
 import { cn } from "@/lib/utils";
+import { toastSuccessWithUndo, type UndoOutcome } from "@/lib/undo-toast";
 
 export interface EditableCellProps {
   col: ColumnInfo;
@@ -213,20 +214,48 @@ function EditDialog(props: Readonly<EditDialogProps>) {
     [initialInput],
   );
 
+  function writeCell(result: EditResult, setNull: boolean) {
+    return globalThis.window.tableDataApi.updateCell({
+      connectionId: props.connectionId,
+      schema: props.schema,
+      table: props.table,
+      pkColumns: props.primaryKey,
+      pkValues: props.pkValues,
+      column: props.col.name,
+      pgCast: result.pgCast,
+      newValue: result.value,
+      setNull,
+    });
+  }
+
+  /**
+   * Writes the value the cell had when the editor opened, going through the
+   * same editor as a save so the cast matches. Undo overwrites any change
+   * made to this cell since.
+   */
+  async function restorePreviousValue(): Promise<UndoOutcome> {
+    const previousIsNull = props.value === null || props.value === undefined;
+    const previous = editor.validate(initialInput);
+    let response;
+    if (previousIsNull) {
+      // As in handleSetNull: the cast is ignored for a NULL write.
+      const pgCast = previous.ok ? previous.result.pgCast : props.col.dataType;
+      response = await writeCell({ value: null, pgCast }, true);
+    } else {
+      if (!previous.ok) return { ok: false, error: previous.error };
+      response = await writeCell(previous.result, false);
+    }
+    if (!response.success || !response.data) {
+      return { ok: false, error: response.error ?? "Unknown error" };
+    }
+    props.onRowUpdated?.(response.data.row);
+    return { ok: true };
+  }
+
   async function persist(result: EditResult, setNull: boolean): Promise<void> {
     setSaving(true);
     try {
-      const response = await globalThis.window.tableDataApi.updateCell({
-        connectionId: props.connectionId,
-        schema: props.schema,
-        table: props.table,
-        pkColumns: props.primaryKey,
-        pkValues: props.pkValues,
-        column: props.col.name,
-        pgCast: result.pgCast,
-        newValue: result.value,
-        setNull,
-      });
+      const response = await writeCell(result, setNull);
       if (!response.success || !response.data) {
         const message = response.error ?? "Unknown error";
         setError(message);
@@ -234,7 +263,10 @@ function EditDialog(props: Readonly<EditDialogProps>) {
         return;
       }
       props.onRowUpdated?.(response.data.row);
-      toast.success("Row updated");
+      toastSuccessWithUndo("Row updated", {
+        undo: restorePreviousValue,
+        undoneMessage: "Restored the previous value",
+      });
       props.onClose();
     } catch (err) {
       const message = (err as Error).message;

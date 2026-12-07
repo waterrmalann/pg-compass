@@ -1590,6 +1590,78 @@ export function runTableDataIntegrationSuite(
       });
     }
 
+    describe("deleteRow", () => {
+      it("deletes exactly the row with the given primary key", async () => {
+        await resetDeleteTarget();
+        const { deleteRow } = await import("@/main/table-data-write");
+
+        await deleteRow({
+          connectionId,
+          schema: "app",
+          table: "delete_target",
+          pkColumns: ["id"],
+          pkValues: [1],
+        });
+
+        expect(await countDeleteTarget()).toBe(4);
+        expect(await countDeleteTarget("id = 1")).toBe(0);
+      });
+
+      it("fails when no row has the primary key", async () => {
+        await resetDeleteTarget();
+        const { deleteRow } = await import("@/main/table-data-write");
+
+        await expect(
+          deleteRow({
+            connectionId,
+            schema: "app",
+            table: "delete_target",
+            pkColumns: ["id"],
+            pkValues: [999],
+          }),
+        ).rejects.toThrow(/row not found/i);
+        expect(await countDeleteTarget()).toBe(5);
+      });
+
+      it("rolls back a delete that matched more than one row", async () => {
+        await resetInheritedPair();
+        const { deleteRow } = await import("@/main/table-data-write");
+
+        await expect(
+          deleteRow({
+            connectionId,
+            schema: "app",
+            table: "inherit_parent",
+            pkColumns: ["id"],
+            pkValues: [1],
+          }),
+        ).rejects.toThrow(/unexpected row count \(2\)/i);
+        expect(await readInheritedPair()).toEqual(["original", "original"]);
+      });
+
+      it("rejects deletes when read-only mode is on", async () => {
+        await resetDeleteTarget();
+        const { deleteRow } = await import("@/main/table-data-write");
+        const { updateSettings } = await import("@/main/settings-store");
+        updateSettings({ general: { readOnlyMode: true } });
+
+        try {
+          await expect(
+            deleteRow({
+              connectionId,
+              schema: "app",
+              table: "delete_target",
+              pkColumns: ["id"],
+              pkValues: [1],
+            }),
+          ).rejects.toThrow(/read-only/i);
+        } finally {
+          updateSettings({ general: { readOnlyMode: false } });
+        }
+        expect(await countDeleteTarget()).toBe(5);
+      });
+    });
+
     describe("deleteRows", () => {
       it("rejects stacked statements in a data filter", async () => {
         await resetDeleteTarget();

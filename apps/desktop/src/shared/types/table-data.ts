@@ -420,6 +420,18 @@ export interface DeleteRowsResult {
 }
 
 /**
+ * Parameters for deleting one row by its primary key. Used to undo an
+ * insert, so it must match exactly one row or nothing is deleted.
+ */
+export interface DeleteRowParams {
+  connectionId: string;
+  schema: string;
+  table: string;
+  pkColumns: string[];
+  pkValues: unknown[];
+}
+
+/**
  * Parameters for searching candidate rows on the parent of a foreign key.
  * The handler is read-only and not gated by `readOnlyMode` — the user is
  * picking, not writing.

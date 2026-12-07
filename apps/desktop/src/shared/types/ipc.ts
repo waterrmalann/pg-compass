@@ -49,6 +49,7 @@ import type {
   CancelQueryResult,
   ColumnStructure,
   ConstraintInfo,
+  DeleteRowParams,
   DeleteRowsParams,
   DeleteRowsResult,
   ExecuteQueryParams,
@@ -147,6 +148,7 @@ export interface TableDataApi {
   updateCell(params: UpdateCellParams): Promise<IpcResult<UpdateCellResult>>;
   updateRow(params: UpdateRowParams): Promise<IpcResult<UpdateRowResult>>;
   deleteRows(params: DeleteRowsParams): Promise<IpcResult<DeleteRowsResult>>;
+  deleteRow(params: DeleteRowParams): Promise<IpcResult<void>>;
   searchForeignKey(
     params: SearchForeignKeyParams,
   ): Promise<IpcResult<SearchForeignKeyResult>>;

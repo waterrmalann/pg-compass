@@ -179,10 +179,34 @@ describe("TriggersPane", () => {
       enabled: false,
     });
     await waitFor(() =>
-      expect(toast.success).toHaveBeenCalledWith('Disabled trigger "t1"'),
+      expect(toast.success).toHaveBeenCalledWith(
+        'Disabled trigger "t1"',
+        expect.objectContaining({
+          action: expect.objectContaining({ label: "Undo" }),
+        }),
+      ),
     );
     await waitFor(() =>
       expect(window.rolesApi.listTriggers).toHaveBeenCalledTimes(2),
+    );
+
+    // Undo sets the trigger back and reloads again.
+    const [, options] = vi
+      .mocked(toast.success)
+      .mock.calls.find(([message]) => message === 'Disabled trigger "t1"')!;
+    (
+      options as unknown as { action: { onClick: () => void } }
+    ).action.onClick();
+    await waitFor(() =>
+      expect(window.rolesApi.setTriggerEnabled).toHaveBeenLastCalledWith(
+        expect.objectContaining({ triggerName: "t1", enabled: true }),
+      ),
+    );
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith('Enabled trigger "t1"'),
+    );
+    await waitFor(() =>
+      expect(window.rolesApi.listTriggers).toHaveBeenCalledTimes(3),
     );
   });
 

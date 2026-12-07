@@ -51,6 +51,7 @@ const fieldConnection: ConnectionConfig = {
 
 describe("ConnectionItem", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     vi.mocked(useConnections).mockReturnValue({
       connections: [],
       loading: false,
@@ -58,6 +59,8 @@ describe("ConnectionItem", () => {
       create: vi.fn(),
       update: vi.fn(),
       remove: vi.fn(),
+      hide: vi.fn(),
+      unhide: vi.fn(),
       toggleFavourite: vi.fn(),
       testConnection: vi.fn(),
       getSchemaTree: vi.fn(),
@@ -135,54 +138,7 @@ describe("ConnectionItem", () => {
     );
   });
 
-  it("requires explicit confirmation before deleting the local connection", async () => {
-    const user = userEvent.setup();
-    const remove = vi.fn().mockResolvedValue(true);
-    const closeConnectionTabs = vi.fn();
-    vi.mocked(useConnections).mockReturnValue({
-      ...vi.mocked(useConnections)(),
-      remove,
-    });
-    vi.mocked(useWorkspace).mockReturnValue({
-      ...vi.mocked(useWorkspace)(),
-      closeConnectionTabs,
-    });
-
-    render(
-      <TooltipProvider>
-        <ConnectionItem
-          connection={uriConnection}
-          onEdit={vi.fn()}
-          connected={false}
-          onConnectedChange={vi.fn()}
-        />
-      </TooltipProvider>,
-    );
-    await user.click(screen.getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
-    expect(remove).not.toHaveBeenCalled();
-
-    await user.click(
-      screen.getByRole("button", { name: "Delete saved connection" }),
-    );
-    await waitFor(() => expect(remove).toHaveBeenCalledWith("conn-1"));
-    expect(closeConnectionTabs).toHaveBeenCalledWith("conn-1");
-  });
-
-  it("keeps the delete dialog open and tabs intact when deleting fails", async () => {
-    const user = userEvent.setup();
-    const remove = vi.fn().mockResolvedValue(false);
-    const closeConnectionTabs = vi.fn();
-    const onConnectedChange = vi.fn();
-    vi.mocked(useConnections).mockReturnValue({
-      ...vi.mocked(useConnections)(),
-      remove,
-    });
-    vi.mocked(useWorkspace).mockReturnValue({
-      ...vi.mocked(useWorkspace)(),
-      closeConnectionTabs,
-    });
-
+  function renderDeletableItem(onConnectedChange = vi.fn()) {
     render(
       <TooltipProvider>
         <ConnectionItem
@@ -193,19 +149,101 @@ describe("ConnectionItem", () => {
         />
       </TooltipProvider>,
     );
+  }
+
+  async function confirmDelete(user: ReturnType<typeof userEvent.setup>) {
     await user.click(screen.getByRole("button", { name: "More actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
     await user.click(
       screen.getByRole("button", { name: "Delete saved connection" }),
     );
+  }
+
+  /** The options passed with the "Deleted" toast: its Undo action and close callbacks. */
+  function deletedToastOptions() {
+    const call = vi
+      .mocked(toast.success)
+      .mock.calls.find(([message]) => message === 'Deleted "Local"');
+    expect(call).toBeDefined();
+    return call![1] as unknown as {
+      action: { onClick: () => void };
+      onAutoClose: () => void;
+      onDismiss: () => void;
+    };
+  }
+
+  function mockConnectionActions(remove: ReturnType<typeof vi.fn>) {
+    const hide = vi.fn();
+    const unhide = vi.fn();
+    const closeConnectionTabs = vi.fn();
+    vi.mocked(useConnections).mockReturnValue({
+      ...vi.mocked(useConnections)(),
+      remove,
+      hide,
+      unhide,
+    });
+    vi.mocked(useWorkspace).mockReturnValue({
+      ...vi.mocked(useWorkspace)(),
+      closeConnectionTabs,
+    });
+    return { hide, unhide, closeConnectionTabs };
+  }
+
+  it("hides the connection on confirm and deletes it when the toast closes", async () => {
+    const user = userEvent.setup();
+    const remove = vi.fn().mockResolvedValue(true);
+    const { hide, closeConnectionTabs } = mockConnectionActions(remove);
+    const onConnectedChange = vi.fn();
+
+    renderDeletableItem(onConnectedChange);
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    expect(hide).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("button", { name: "Delete saved connection" }),
+    );
+
+    expect(hide).toHaveBeenCalledWith("conn-1");
+    expect(closeConnectionTabs).toHaveBeenCalledWith("conn-1");
+    expect(onConnectedChange).toHaveBeenCalledWith(false);
+    // The delete waits for the Undo window.
+    expect(remove).not.toHaveBeenCalled();
+
+    deletedToastOptions().onAutoClose();
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("conn-1"));
+    // A later dismiss of the same toast must not delete twice.
+    deletedToastOptions().onDismiss();
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores the connection on Undo and never deletes it", async () => {
+    const user = userEvent.setup();
+    const remove = vi.fn().mockResolvedValue(true);
+    const { unhide } = mockConnectionActions(remove);
+
+    renderDeletableItem();
+    await confirmDelete(user);
+
+    const options = deletedToastOptions();
+    options.action.onClick();
+    options.onDismiss();
+
+    expect(unhide).toHaveBeenCalledWith("conn-1");
+    expect(remove).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith('Restored "Local"');
+  });
+
+  it("reports a delete that fails once the toast closes", async () => {
+    const user = userEvent.setup();
+    const remove = vi.fn().mockResolvedValue(false);
+    mockConnectionActions(remove);
+
+    renderDeletableItem();
+    await confirmDelete(user);
+    deletedToastOptions().onAutoClose();
 
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith('Failed to delete "Local"'),
     );
-    expect(
-      screen.getByRole("button", { name: "Delete saved connection" }),
-    ).toBeEnabled();
-    expect(closeConnectionTabs).not.toHaveBeenCalled();
-    expect(onConnectedChange).not.toHaveBeenCalled();
   });
 });

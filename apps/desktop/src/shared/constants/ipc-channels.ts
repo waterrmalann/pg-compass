@@ -40,6 +40,7 @@ export const TableDataChannels = {
   UPDATE_CELL: "table-data:update-cell",
   UPDATE_ROW: "table-data:update-row",
   DELETE_ROWS: "table-data:delete-rows",
+  DELETE_ROW: "table-data:delete-row",
   SEARCH_FK: "table-data:search-fk",
 } as const;
 
