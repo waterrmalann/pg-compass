@@ -56,7 +56,10 @@ jobs:
       postgres:
         # PostGIS is optional for the seed, but the image lets the geometry
         # cases run. pgvector is not in this image, so vector cases skip.
-        image: postgis/postgis:16-3.4
+        # The runner's pg_dump/pg_restore are 17+, which set
+        # transaction_timeout; a 16 server rejects that and the restore
+        # rolls back, so the server must be 17 or newer.
+        image: postgis/postgis:17-3.5
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -92,7 +95,7 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        image: postgis/postgis:16-3.4
+        image: postgis/postgis:17-3.5
         env:
           POSTGRES_PASSWORD: postgres
         ports:
