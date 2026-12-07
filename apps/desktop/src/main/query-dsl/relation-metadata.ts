@@ -79,6 +79,7 @@ interface ColumnTypeRow {
   declared_type: string;
   base_type: string;
   base_category: string;
+  enum_labels: string[] | null;
 }
 
 /**
@@ -125,7 +126,12 @@ export async function loadRelationMetadata(
       ct.attname,
       declared.typname AS declared_type,
       base.typname AS base_type,
-      base.typcategory AS base_category
+      base.typcategory AS base_category,
+      (
+        SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder)
+        FROM pg_enum e
+        WHERE e.enumtypid = base.oid
+      ) AS enum_labels
     FROM column_types ct
     JOIN pg_type base ON base.oid = ct.type_oid
     JOIN pg_type declared ON declared.oid = ct.declared_oid
@@ -134,11 +140,15 @@ export async function loadRelationMetadata(
     [schema, table],
   );
 
-  const columns: QueryColumnMetadata[] = columnResult.rows.map((row) => ({
-    name: row.attname,
-    typeName: row.declared_type,
-    family: classifyTypeFamily(row.base_type, row.base_category),
-  }));
+  const columns: QueryColumnMetadata[] = columnResult.rows.map((row) => {
+    const column: QueryColumnMetadata = {
+      name: row.attname,
+      typeName: row.declared_type,
+      family: classifyTypeFamily(row.base_type, row.base_category),
+    };
+    if (row.enum_labels) column.enumLabels = row.enum_labels;
+    return column;
+  });
 
   // Ordinary, partitioned and foreign tables accept DELETE; views and
   // materialized views are read-only here.

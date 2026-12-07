@@ -2387,6 +2387,12 @@ export function runTableDataIntegrationSuite(
         expect(
           columns.find((column) => column.name === "contact_email")?.typeName,
         ).toBe("email_text");
+        expect(
+          columns.find((column) => column.name === "role")?.enumLabels,
+        ).toEqual(["admin", "editor", "viewer"]);
+        expect(
+          columns.find((column) => column.name === "email")?.enumLabels,
+        ).toBeUndefined();
       });
 
       it("exports the active filter, projection and sort without pagination", async () => {

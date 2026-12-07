@@ -15,7 +15,7 @@ import type {
 export interface DslCompletionOption {
   label: string;
   apply: string;
-  type: "property" | "keyword" | "operator";
+  type: "property" | "keyword" | "operator" | "value";
   detail?: string;
 }
 
@@ -35,14 +35,16 @@ const PARTIAL_WORD_PATTERN = /[A-Za-z_][A-Za-z0-9_$]*$/;
 
 /**
  * Where the partially typed text at the cursor starts: an unclosed quoted
- * name runs from its opening quote, found by the tokenizer so a closed
- * one (`"a b".na`) isn't mistaken for it; otherwise the current word.
+ * name or string runs from its opening quote, found by the tokenizer so a
+ * closed one (`"a b".na`) isn't mistaken for it; otherwise the current word.
  */
 function partialStart(field: QueryDslField, text: string): number {
   const tokenized = tokenize(field, text);
-  const unclosedName =
-    !tokenized.ok && tokenized.errors[0]?.code === "unterminated-identifier";
-  if (unclosedName) return tokenized.errors[0]!.from;
+  const errorCode = tokenized.ok ? undefined : tokenized.errors[0]?.code;
+  const unclosedQuote =
+    errorCode === "unterminated-identifier" ||
+    errorCode === "unterminated-string";
+  if (!tokenized.ok && unclosedQuote) return tokenized.errors[0]!.from;
   const word = PARTIAL_WORD_PATTERN.exec(text)?.[0] ?? "";
   return text.length - word.length;
 }
@@ -53,6 +55,11 @@ function keyword(label: string): DslCompletionOption {
 
 function operator(label: string): DslCompletionOption {
   return { label, apply: label, type: "operator" };
+}
+
+/** A string literal as the DSL writes it: single quotes, `''` escapes one. */
+function stringLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
 }
 
 function columnOptions(columns: QueryColumnMetadata[]): DslCompletionOption[] {
@@ -132,6 +139,66 @@ function startsPredicate(token: Token | undefined): boolean {
   );
 }
 
+/** Known values for a whole column: booleans and enum labels. */
+function valueOptions(
+  column: QueryColumnMetadata | undefined,
+): DslCompletionOption[] {
+  if (column?.family === "boolean") {
+    return [keyword("TRUE"), keyword("FALSE")];
+  }
+  if (column?.family === "enum" && column.enumLabels) {
+    return column.enumLabels.map((label) => ({
+      label: stringLiteral(label),
+      apply: stringLiteral(label),
+      type: "value",
+      detail: column.typeName,
+    }));
+  }
+  return [];
+}
+
+/** The whole column (no JSON path) a value is compared with, if any. */
+function comparedColumn(
+  tokensBeforeOperator: Token[],
+  columns: QueryColumnMetadata[],
+): QueryColumnMetadata | undefined {
+  const compared = trailingReference(tokensBeforeOperator);
+  const isWholeColumn = compared !== null && compared.path.length === 0;
+  if (!isWholeColumn) return undefined;
+  return findColumn(compared.column, columns);
+}
+
+/**
+ * Inside `column IN (` or after a comma in that list: the column's values
+ * that aren't listed yet. Null when the cursor isn't in an IN list.
+ */
+function inListOptions(
+  tokens: Token[],
+  columns: QueryColumnMetadata[],
+): DslCompletionOption[] | null {
+  const last = tokens.at(-1);
+  if (!isPunctuation(last, "(") && !isPunctuation(last, ",")) return null;
+
+  // Walk back over the values already listed to the opening parenthesis.
+  const listed = new Set<string>();
+  let openIndex = tokens.length - 1;
+  while (openIndex >= 0 && !isPunctuation(tokens[openIndex], "(")) {
+    const token = tokens[openIndex]!;
+    if (token.kind === "string") {
+      listed.add(stringLiteral(token.value));
+    } else if (!isPunctuation(token, ",")) {
+      return null;
+    }
+    openIndex -= 1;
+  }
+  if (!isWord(tokens[openIndex - 1], "IN")) return null;
+
+  let operatorStart = openIndex - 1;
+  if (isWord(tokens[operatorStart - 1], "NOT")) operatorStart -= 1;
+  const column = comparedColumn(tokens.slice(0, operatorStart), columns);
+  return valueOptions(column).filter((option) => !listed.has(option.apply));
+}
+
 /** Every operator a JSON path accepts, most common first. */
 const PATH_OPERATORS: DslCompletionOption[] = [
   operator("="),
@@ -182,7 +249,8 @@ function filterOptions(
   const last = tokens.at(-1);
   const beforeLast = tokens.at(-2);
 
-  if (isPunctuation(last, "(") && isWord(beforeLast, "IN")) return [];
+  const inList = inListOptions(tokens, columns);
+  if (inList) return inList;
   if (startsPredicate(last)) return columnOptions(columns);
 
   const reference = trailingReference(tokens);
@@ -201,15 +269,7 @@ function filterOptions(
     isWord(last, "CONTAINS") ||
     isWord(last, "HAS");
   if (expectsValue) {
-    const compared = trailingReference(tokens.slice(0, -1));
-    const isWholeColumn = compared !== null && compared.path.length === 0;
-    const column = isWholeColumn
-      ? findColumn(compared.column, columns)
-      : undefined;
-    if (column?.family === "boolean") {
-      return [keyword("TRUE"), keyword("FALSE")];
-    }
-    return [];
+    return valueOptions(comparedColumn(tokens.slice(0, -1), columns));
   }
 
   const endsCondition =

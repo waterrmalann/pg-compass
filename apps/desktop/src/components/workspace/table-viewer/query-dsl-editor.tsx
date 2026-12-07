@@ -173,7 +173,7 @@ export function QueryDslEditor({
             ...option,
             boost: Math.max(-99, -index),
           })),
-          validFor: /^(?:"(?:[^"]|"")*|[A-Za-z_][A-Za-z0-9_$]*)$/,
+          validFor: /^(?:"(?:[^"]|"")*|'(?:[^']|'')*|[A-Za-z_][A-Za-z0-9_$]*)$/,
         };
       }
 

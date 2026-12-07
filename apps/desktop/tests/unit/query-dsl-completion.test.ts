@@ -118,6 +118,62 @@ describe("suggestDslCompletions", () => {
   });
 });
 
+describe("suggestDslCompletions for enum columns", () => {
+  const ENUM_COLUMNS: QueryColumnMetadata[] = [
+    {
+      name: "role",
+      typeName: "user_role",
+      family: "enum",
+      enumLabels: ["admin", "editor", "o'neil"],
+    },
+    { name: "name", typeName: "text", family: "text" },
+  ];
+
+  function suggest(text: string) {
+    return suggestDslCompletions("filter", text, ENUM_COLUMNS);
+  }
+
+  function enumLabels(text: string) {
+    return suggest(text)?.options.map((option) => option.label) ?? null;
+  }
+
+  it("offers quoted labels in declaration order after an operator", () => {
+    expect(enumLabels("role = ")).toEqual(["'admin'", "'editor'", "'o''neil'"]);
+    expect(enumLabels("name = 'x' AND role != ")).toContain("'editor'");
+    expect(enumLabels("role > ")).toContain("'admin'");
+  });
+
+  it("replaces a partially typed label, with or without its quote", () => {
+    expect(suggest("role = 'ed")?.from).toBe(7);
+    expect(enumLabels("role = 'ed")).toContain("'editor'");
+    expect(suggest("role = ed")?.from).toBe(7);
+    expect(enumLabels("name = 'x")).toBeNull();
+  });
+
+  it("offers the labels not yet listed inside IN and NOT IN", () => {
+    expect(enumLabels("role IN (")).toEqual([
+      "'admin'",
+      "'editor'",
+      "'o''neil'",
+    ]);
+    expect(enumLabels("role NOT IN ('admin', ")).toEqual([
+      "'editor'",
+      "'o''neil'",
+    ]);
+    expect(enumLabels("role IN ('o''neil', 'admin', ")).toEqual(["'editor'"]);
+    expect(enumLabels("name IN (")).toBeNull();
+  });
+
+  it("offers no labels for a path or a column without them", () => {
+    expect(enumLabels("role.x = ")).toBeNull();
+    expect(
+      suggestDslCompletions("filter", "role = ", [
+        { name: "role", typeName: "user_role", family: "enum" },
+      ]),
+    ).toBeNull();
+  });
+});
+
 describe("suggestDslCompletions for JSON columns", () => {
   const JSON_COLUMNS: QueryColumnMetadata[] = [
     { name: "id", typeName: "int4", family: "numeric" },

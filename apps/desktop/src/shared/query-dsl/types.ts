@@ -203,6 +203,8 @@ export interface QueryColumnMetadata {
   /** Declared type name (a domain keeps its own name). */
   typeName: string;
   family: QueryTypeFamily;
+  /** Labels in declaration order, for enum columns (domains included). */
+  enumLabels?: string[];
 }
 
 export interface RelationMetadata {
