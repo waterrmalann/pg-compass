@@ -7,6 +7,12 @@ export interface IntegrationContext {
   readonly label: string;
   readonly connectionId: string;
   readonly connectionUrl: string;
+  /**
+   * PGlite serves one connection at a time and only frees it once it sees
+   * the close; resolves when the next connection will be accepted. A no-op
+   * on PostgreSQL.
+   */
+  waitForFreeConnection(): Promise<void>;
 }
 
 export const INJECTION_COLUMN = 'evil"col; DROP TABLE x; --';

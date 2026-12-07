@@ -41,6 +41,7 @@ async function findFreePort(): Promise<number> {
 export async function createSeededPGliteDatabase(): Promise<{
   connectionUrl: string;
   cleanup: () => Promise<void>;
+  waitForFreeConnection: () => Promise<void>;
 }> {
   // pgvector ships as the separate `@electric-sql/pglite-pgvector` package.
   // PostGIS is not available in PGlite and the seed SQL gates it on
@@ -57,8 +58,22 @@ export async function createSeededPGliteDatabase(): Promise<{
 
   await server.start();
 
+  // The server accepts one connection and rejects the next with "Too many
+  // connections" until it has seen the previous one close. A close that
+  // travels through an SSH tunnel arrives later than the next connection.
+  const waitForFreeConnection = async () => {
+    const deadline = Date.now() + 5_000;
+    while (server.getStats().activeConnections > 0) {
+      if (Date.now() > deadline) {
+        throw new Error("PGlite still holds a connection after 5 s.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+
   return {
     connectionUrl: `postgresql://postgres:postgres@127.0.0.1:${port}/postgres?sslmode=disable`,
+    waitForFreeConnection,
     cleanup: async () => {
       await server.stop();
       await db.close();

@@ -69,8 +69,21 @@ export function registerSshTunnelTests(ctx: IntegrationContext) {
       await sshServer.close();
     });
 
+    /**
+     * Opening a tunnel probes the database with a connection it closes at
+     * once. On PGlite, wait for that close (and any earlier one) to land
+     * before the pool connects, or the pool's connection is refused.
+     */
+    async function openTunnel(connection: ConnectionConfig): Promise<void> {
+      const { ensureTunnel } = await import("@/main/ssh-tunnel");
+      await ctx.waitForFreeConnection();
+      await ensureTunnel(connection);
+      await ctx.waitForFreeConnection();
+    }
+
     it("runs pooled queries through the tunnel", async () => {
       const { withPoolClient } = await import("@/main/pg-utils");
+      await openTunnel(tunnelled);
 
       const pooled = await withPoolClient(tunnelled.id, (client) =>
         client.query<{ db: string }>("SELECT current_database() AS db"),
@@ -125,6 +138,7 @@ export function registerSshTunnelTests(ctx: IntegrationContext) {
       // PGlite: release the single connection held by the fields pool.
       await destroyPool(tunnelled.id);
       const forwardsBefore = sshServer.forwardCount();
+      await openTunnel(tunnelledUri);
 
       const result = await withPoolClient(tunnelledUri.id, (client) =>
         client.query<{ db: string }>("SELECT current_database() AS db"),

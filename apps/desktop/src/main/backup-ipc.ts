@@ -265,9 +265,11 @@ async function dumpDatabase(
   }
 }
 
-const FATAL_RESTORE_PATTERN =
-  /FATAL|could not connect|password authentication failed|connection to server/i;
-
+/**
+ * pg_restore runs with --single-transaction, which implies --exit-on-error:
+ * any non-zero exit means the transaction was rolled back and nothing was
+ * restored, so every failure is reported as one.
+ */
 async function restoreFile(
   backupPath: string,
   endpoint: BackupEndpoint,
@@ -292,20 +294,10 @@ async function restoreFile(
     );
     if (active.cancelled || restoreRun.code === 0) return;
 
-    const isFatal =
-      restoreRun.code > 1 || FATAL_RESTORE_PATTERN.test(restoreRun.stderr);
-    if (isFatal) {
-      throw new Error(
-        restoreRun.error ||
-          restoreRun.stderr.trim().slice(0, 500) ||
-          `pg_restore exited with code ${restoreRun.code}`,
-      );
-    }
-    emit(
-      sender,
-      runId,
-      `pg_restore exited with warnings (code ${restoreRun.code}) — likely harmless "already exists" notices.`,
-      "warn",
+    throw new Error(
+      restoreRun.error ||
+        restoreRun.stderr.trim().slice(0, 500) ||
+        `pg_restore exited with code ${restoreRun.code}`,
     );
   } finally {
     await target.cleanup();

@@ -381,17 +381,30 @@ describe("backup IPC", () => {
       expect(fs.existsSync(dumpPath)).toBe(false);
     });
 
+    // --single-transaction implies --exit-on-error, so any non-zero exit
+    // means the whole restore was rolled back.
     it.each([
-      ["warnings only", "ok", { code: 1, stderr: "relation already exists" }],
+      [
+        "an error that rolled the restore back",
+        {
+          code: 1,
+          stderr: 'pg_restore: error: relation "users" already exists',
+        },
+        'pg_restore: error: relation "users" already exists',
+      ],
       [
         "a fatal message",
-        "error",
         { code: 1, stderr: "FATAL: password authentication failed" },
+        "FATAL: password authentication failed",
       ],
-      ["exit code 2", "error", { code: 2, stderr: "" }],
+      [
+        "exit code 2 and no output",
+        { code: 2, stderr: "" },
+        "pg_restore exited with code 2",
+      ],
     ])(
-      "classifies a pg_restore exit with %s as %s",
-      async (_label, expectedStatus, run) => {
+      "reports a pg_restore exit with %s as an error",
+      async (_label, run, expectedMessage) => {
         mocks.runPgTool.mockResolvedValue({ stdout: "", ...run });
         fs.mkdirSync(backupsDir(), { recursive: true });
         const inside = path.join(backupsDir(), "app.dump");
@@ -401,11 +414,27 @@ describe("backup IPC", () => {
           createEvent(),
           restoreInput(inside),
         );
-        expect(result).toMatchObject({
+        expect(result).toEqual({
           success: true,
-          data: { status: expectedStatus },
+          data: { status: "error", message: expectedMessage },
         });
       },
     );
+
+    it("reports a restore with a clean exit as ok", async () => {
+      mocks.runPgTool.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
+      fs.mkdirSync(backupsDir(), { recursive: true });
+      const inside = path.join(backupsDir(), "app.dump");
+      fs.writeFileSync(inside, "dump");
+
+      const result = await getHandler(BackupChannels.RESTORE)(
+        createEvent(),
+        restoreInput(inside),
+      );
+      expect(result).toEqual({
+        success: true,
+        data: { status: "ok", backupPath: undefined },
+      });
+    });
   });
 });

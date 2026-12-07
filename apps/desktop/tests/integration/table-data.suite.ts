@@ -36,6 +36,8 @@ vi.mock("electron", () => ({
 interface SeededDatabase {
   connectionUrl: string;
   cleanup: () => Promise<void>;
+  /** PGlite only: resolves once the server can accept a connection. */
+  waitForFreeConnection?: () => Promise<void>;
 }
 
 /**
@@ -51,6 +53,7 @@ export function runTableDataIntegrationSuite(
     let cleanup: (() => Promise<void>) | undefined;
     let connectionId = "";
     let connectionUrl = "";
+    let waitForFreeConnection: () => Promise<void> = async () => undefined;
 
     const ctx: IntegrationContext = {
       label,
@@ -60,6 +63,7 @@ export function runTableDataIntegrationSuite(
       get connectionUrl() {
         return connectionUrl;
       },
+      waitForFreeConnection: () => waitForFreeConnection(),
     };
 
     beforeAll(async () => {
@@ -70,6 +74,9 @@ export function runTableDataIntegrationSuite(
       const seeded = await createDatabase();
       cleanup = seeded.cleanup;
       connectionUrl = seeded.connectionUrl;
+      if (seeded.waitForFreeConnection) {
+        waitForFreeConnection = seeded.waitForFreeConnection;
+      }
 
       const connection = buildConnectionFromUrl(seeded.connectionUrl, {
         label: `${label} integration database`,
