@@ -14,6 +14,7 @@ const editContext: EditContext = {
   table: "customers",
   readOnly: true,
   primaryKey: null,
+  rowLocations: null,
   onRowUpdated: () => undefined,
 };
 

@@ -228,7 +228,9 @@ export async function exportData(
 
       await pipeline(Readable.from(generateExport()), writeStream);
       await client.query(`CLOSE ${cursorName}`);
-      await client.query("COMMIT");
+      // Never COMMIT user SQL: a rollback also undoes any session setting
+      // it changed, so none leaks to the pooled client.
+      await client.query("ROLLBACK");
       progress.flush(rowCount);
       await fs.promises.rename(temporaryPath, filePath);
 

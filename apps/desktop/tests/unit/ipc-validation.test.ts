@@ -3,32 +3,46 @@ import {
   validateBackupCancelInput,
   validateBackupCreateInput,
   validateBackupRestoreInput,
+} from "@/main/ipc-validation/backup";
+import {
   validateConnectionInput,
-  validateCreateRoleInput,
-  validateDeleteRowParams,
-  validateDeleteRowsParams,
-  validateDropRoleInput,
-  validateExportDataParams,
-  validatePreviewQuerySqlParams,
-  validateGetJsonKeysParams,
-  validateGetRowsParams,
-  validateImportDataParams,
+  validateSchemaDiagramParams,
+} from "@/main/ipc-validation/connections";
+import {
   validateImportOpenDialogOptions,
-  validateInsertRowParams,
+  validateSaveDialogOptions,
+} from "@/main/ipc-validation/dialogs";
+import {
+  validateExportDataParams,
+  validateImportDataParams,
+} from "@/main/ipc-validation/import-export";
+import {
+  validateCreateRoleInput,
+  validateDropRoleInput,
   validateMembershipInput,
   validateRolesSnapshotInput,
-  validateSaveDialogOptions,
-  validateSchemaDiagramParams,
   validateSetDbAccessLevelInput,
-  validateSetTriggerEnabledInput,
-  validateSettingsPatch,
+  validateTableRestrictionInput,
+} from "@/main/ipc-validation/roles";
+import { validateSettingsPatch } from "@/main/ipc-validation/settings";
+import {
   validateShellResizeInput,
   validateShellSessionInput,
   validateShellWriteInput,
-  validateTableRestrictionInput,
+} from "@/main/ipc-validation/shell";
+import {
+  validateGetJsonKeysParams,
+  validateGetRowsParams,
+  validatePreviewQuerySqlParams,
+} from "@/main/ipc-validation/table-query";
+import {
+  validateDeleteRowParams,
+  validateDeleteRowsParams,
+  validateInsertRowParams,
   validateUpdateCellParams,
   validateUpdateRowParams,
-} from "@/main/ipc-validation";
+} from "@/main/ipc-validation/table-write";
+import { validateSetTriggerEnabledInput } from "@/main/ipc-validation/triggers";
 
 describe("IPC runtime validation", () => {
   it("accepts schema diagram params and rejects malformed schema lists", () => {
@@ -362,6 +376,109 @@ describe("IPC runtime validation", () => {
     ).toThrow(/pkColumns/);
   });
 
+  describe("row location (tables without a primary key)", () => {
+    const hash = "a".repeat(64);
+    const cell = {
+      connectionId: "connection",
+      schema: "app",
+      table: "notes",
+      pkColumns: [],
+      pkValues: [],
+      column: "body",
+      pgCast: "text",
+      newValue: "x",
+      setNull: false,
+    };
+    const change = {
+      column: "body",
+      pgCast: "text",
+      newValue: "x",
+      setNull: false,
+    };
+
+    it("accepts a ctid and content hash in place of a primary key", () => {
+      const rowLocation = { ctid: "(4294967295,65535)", rowHash: hash };
+      expect(validateUpdateCellParams({ ...cell, rowLocation })).toMatchObject({
+        rowLocation,
+      });
+      expect(
+        validateUpdateRowParams({
+          connectionId: "connection",
+          schema: "app",
+          table: "notes",
+          pkColumns: [],
+          pkValues: [],
+          rowLocation,
+          changes: [change],
+        }),
+      ).toMatchObject({ rowLocation });
+    });
+
+    it.each([
+      ["0,1"],
+      ["(0,1); DROP TABLE x"],
+      ["(-1,1)"],
+      ["(0, 1)"],
+      ["(12345678901,1)"],
+      ["(0,123456)"],
+      [""],
+    ])("rejects the ctid %j", (ctid) => {
+      expect(() =>
+        validateUpdateCellParams({
+          ...cell,
+          rowLocation: { ctid, rowHash: hash },
+        }),
+      ).toThrow(/rowLocation.ctid/);
+    });
+
+    it("rejects a hash that is not a lowercase SHA-256 hex digest", () => {
+      for (const rowHash of ["A".repeat(64), "a".repeat(63), "g".repeat(64)]) {
+        expect(() =>
+          validateUpdateCellParams({
+            ...cell,
+            rowLocation: { ctid: "(0,1)", rowHash },
+          }),
+        ).toThrow(/rowLocation.rowHash/);
+      }
+    });
+
+    it("rejects a malformed location object", () => {
+      expect(() =>
+        validateUpdateCellParams({ ...cell, rowLocation: "(0,1)" }),
+      ).toThrow(/rowLocation must be an object/);
+      expect(() =>
+        validateUpdateCellParams({
+          ...cell,
+          rowLocation: { ctid: "(0,1)", rowHash: hash, tableoid: 1 },
+        }),
+      ).toThrow(/tableoid is not allowed/);
+    });
+
+    it("rejects a primary key and a location together", () => {
+      expect(() =>
+        validateUpdateCellParams({
+          ...cell,
+          pkColumns: ["id"],
+          pkValues: [1],
+          rowLocation: { ctid: "(0,1)", rowHash: hash },
+        }),
+      ).toThrow(/not both/);
+    });
+
+    it("never accepts a location for a single-row delete", () => {
+      expect(() =>
+        validateDeleteRowParams({
+          connectionId: "connection",
+          schema: "app",
+          table: "notes",
+          pkColumns: [],
+          pkValues: [],
+          rowLocation: { ctid: "(0,1)", rowHash: hash },
+        }),
+      ).toThrow(/rowLocation is not allowed/);
+    });
+  });
+
   it("validates import params and the open-file dialog options", () => {
     const importParams = {
       connectionId: "connection",
@@ -507,6 +624,19 @@ describe("IPC runtime validation", () => {
     expect(() => validateSettingsPatch({ general: { psqlPath: 42 } })).toThrow(
       /psqlPath/,
     );
+  });
+
+  it("accepts a whole-second query timeout from 0 (no limit) to one day", () => {
+    for (const seconds of [0, 30, 86_400]) {
+      expect(
+        validateSettingsPatch({ general: { queryTimeoutSeconds: seconds } }),
+      ).toEqual({ general: { queryTimeoutSeconds: seconds } });
+    }
+    for (const seconds of [-1, 1.5, 86_401, "30", null, Number.NaN]) {
+      expect(() =>
+        validateSettingsPatch({ general: { queryTimeoutSeconds: seconds } }),
+      ).toThrow(/queryTimeoutSeconds/);
+    }
   });
 
   describe("roles / RBAC", () => {

@@ -212,6 +212,13 @@ export interface RelationMetadata {
   columns: QueryColumnMetadata[];
   /** Primary-key columns in declaration order, or null. */
   primaryKey: string[] | null;
+  /**
+   * True for an ordinary table with no primary key and no inheritance
+   * children: its rows can be found again by `ctid`. Views, foreign tables
+   * and partitioned or inheritance parents (whose rows live in several
+   * heaps, so a `ctid` alone is ambiguous) are excluded.
+   */
+  ctidIdentity: boolean;
 }
 
 export type BoundPathSegment =

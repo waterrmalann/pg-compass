@@ -37,6 +37,7 @@ const NON_EDITABLE_CONTEXT: EditContext = {
   table: "",
   readOnly: true,
   primaryKey: null,
+  rowLocations: null,
   onRowUpdated: () => undefined,
 };
 

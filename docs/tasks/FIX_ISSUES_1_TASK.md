@@ -23,6 +23,21 @@ Overall the codebase is well-organized with clean IPC boundaries, proper `contex
 | 8   | `ConnectionItem` state never resets | ✅ Done | Added `handleDisconnect()` that resets `connected`, `expanded`, and `expandedSchemas`. Added a "Disconnect" menu item (with `PlugZap` icon) in the dropdown, visible only when connected.                                                                                                                 |
 | 9   | Plaintext credential storage        | ✅ Done | Credentials use `safeStorage` when a secure OS encryption backend is available. New values fall back to plaintext when secure storage is unavailable (including Linux `basic_text`), and encrypted values fail closed instead of being exposed as ciphertext. Existing plaintext records remain readable. |
 
+### MINOR issues — All resolved ✅
+
+| #   | Issue                                | Status       | Implementation                                                                                    |
+| --- | ------------------------------------ | ------------ | ------------------------------------------------------------------------------------------------- |
+| 10  | `formatEstimatedRowCount` duplicated | ✅ Done      | One shared helper in the renderer utilities, with a unit test.                                    |
+| 11  | Dead code: `use-mobile.ts`           | ➖ Not issue | The shadcn sidebar primitive uses the hook, so it is not dead code.                               |
+| 12  | `productName` is `"desktop"`         | ✅ Done      | The packaged app is named "PG Compass".                                                           |
+| 13  | TypeScript version mismatch          | ✅ Done      | The desktop package uses the same TypeScript version as the rest of the workspace.                |
+| 14  | Missing `strict: true`               | ✅ Done      | The desktop tsconfig inherits `strict` from the shared TypeScript config.                         |
+| 15  | Phantom `vite.renderer.config.ts`    | ✅ Done      | Only the `.mts` renderer config remains.                                                          |
+| 16  | `ExpandableVector` props             | ✅ Done      | Its props are wrapped in `Readonly<>` like every other component.                                 |
+| 17  | `navigateToView` stale `activeTabId` | ✅ Done      | It reads the active tab from the same ref as `closeTab` (#7).                                     |
+| 18  | No tab-bar overflow indicator        | ✅ Done      | The tab strip shows a thin scrollbar when tabs overflow and scrolls while dragging near its ends. |
+| 19  | No tab keyboard shortcuts            | ✅ Done      | Close tab and next/previous tab shortcuts are in the shortcut registry and the shortcuts dialog.  |
+
 ### Consistency follow-up — Implemented
 
 - Desktop source and test filenames are enforced as kebab-case.

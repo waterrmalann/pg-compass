@@ -2,7 +2,7 @@
  * Runtime capability probes for integration tests.
  *
  * PGlite does not ship PostGIS (pgvector is supported via the opt-in
- * `@electric-sql/pglite/vector` bundle, loaded in `pglite.ts`). CI Postgres
+ * `@electric-sql/pglite-pgvector` package, loaded in `pglite.ts`). CI Postgres
  * images may not have either extension. Tests that exercise these types query
  * `pg_extension` at runtime and skip the relevant assertions when the
  * extension is absent, so the same suite is safe to run against both backends.
@@ -42,8 +42,8 @@ export async function hasColumn(
 }
 
 /**
- * Whether `pg_locks` shows this session's own table locks. PGlite runs
- * single-user and records none, so lock assertions only run on PostgreSQL.
+ * Whether `pg_locks` shows this session's own table locks. Older PGlite
+ * releases recorded none; lock assertions skip on any backend that doesn't.
  */
 export async function tracksTableLocks(connectionId: string): Promise<boolean> {
   return withPoolClient(connectionId, async (client) => {

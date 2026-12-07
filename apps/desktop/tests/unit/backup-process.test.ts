@@ -16,6 +16,15 @@ vi.mock("@/main/connection-store", () => ({
   getConnectionById: vi.fn(),
 }));
 
+vi.mock("@/main/ssh-tunnel", () => ({
+  ensureTunnel: vi.fn(async (connection: ConnectionConfig) =>
+    connection.ssh?.enabled ? 6543 : undefined,
+  ),
+}));
+
+const settings = vi.hoisted(() => ({ general: { psqlPath: "" } }));
+vi.mock("@/main/settings-store", () => ({ getSettings: () => settings }));
+
 import {
   buildPgDumpArgs,
   buildPgRestoreArgs,
@@ -106,22 +115,46 @@ describe("conninfo and database name handling", () => {
     expect(target.env).toEqual({ PGPASSWORD: "q&secret" });
   });
 
-  it("refuses SSH-tunnelled connections", async () => {
-    await expect(
-      resolvePgToolTarget(
-        {
-          ...fieldsConnection,
-          ssh: {
-            enabled: true,
-            host: "bastion",
-            port: 22,
-            user: "deploy",
-            authMethod: "password",
-          },
-        },
-        "app",
-      ),
-    ).rejects.toThrow(/SSH tunnel/);
+  const sshConfig = {
+    enabled: true,
+    host: "bastion",
+    port: 22,
+    user: "deploy",
+    authMethod: "password" as const,
+  };
+
+  it("connects through the SSH tunnel but keeps the host name for TLS", async () => {
+    const target = await resolvePgToolTarget(
+      { ...fieldsConnection, ssh: sshConfig },
+      "app",
+    );
+
+    expect(target.dbname).toContain(
+      `host=${quoteConninfoValue(fieldsConnection.fields!.host)}`,
+    );
+    expect(target.dbname).toContain("port='6543'");
+    expect(target.dbname).toContain("hostaddr='127.0.0.1'");
+  });
+
+  it("points a tunnelled URI at the tunnel with hostaddr", async () => {
+    const target = await resolvePgToolTarget(
+      {
+        id: "c",
+        label: "Tunnelled URI",
+        favourite: false,
+        mode: "uri",
+        uri: "postgresql://app:secret@db.internal:5432/postgres?sslmode=verify-full",
+        ssh: sshConfig,
+      },
+      "app",
+    );
+
+    const url = new URL(target.dbname);
+    expect(url.hostname).toBe("db.internal");
+    expect(url.port).toBe("6543");
+    expect(url.searchParams.get("hostaddr")).toBe("127.0.0.1");
+    expect(url.searchParams.get("sslmode")).toBe("verify-full");
+    expect(target.env.PGPASSWORD).toBe("secret");
   });
 
   it("attaches option values and ends options before positional paths", () => {
@@ -256,20 +289,48 @@ describe("runPgTool", () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it("explains a missing client tool", async () => {
+  // The Windows installer never adds its bin folder to PATH, so the tools
+  // must be found like psql: beside a configured psql first.
+  it("spawns the tool found beside the configured psql", async () => {
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-compass-bin-"));
+    const toolName = process.platform === "win32" ? "pg_dump.EXE" : "pg_dump";
+    const pgDump = path.join(binDir, toolName);
+    fs.writeFileSync(pgDump, "#!/bin/sh\n", { mode: 0o755 });
+    settings.general.psqlPath = path.join(binDir, "psql");
+    const child = new EventEmitter();
+    spawn.mockClear();
+    spawn.mockReturnValue(child);
+
+    try {
+      const running = runPgTool("pg_dump", ["--version"], {}, vi.fn(), {
+        cancelled: false,
+      });
+      child.emit("close", 0);
+      await expect(running).resolves.toMatchObject({ code: 0 });
+      expect(spawn).toHaveBeenCalledWith(
+        pgDump,
+        ["--version"],
+        expect.objectContaining({ shell: false }),
+      );
+    } finally {
+      settings.general.psqlPath = "";
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  });
+
+  it("explains how to make a missing client tool findable", async () => {
     const child = new EventEmitter();
     spawn.mockReturnValue(child);
+    // Either the lookup finds nothing, or the tool is gone by spawn time.
     const running = runPgTool("pg_dump", [], {}, vi.fn(), { cancelled: false });
 
     child.emit(
       "error",
       Object.assign(new Error("spawn pg_dump ENOENT"), { code: "ENOENT" }),
     );
-    await expect(running).resolves.toMatchObject({
-      code: -1,
-      error: expect.stringMatching(
-        /^pg_dump not found\. Install the PostgreSQL client tools/,
-      ),
-    });
+    const result = await running;
+    expect(result.code).toBe(-1);
+    expect(result.error).toMatch(/^pg_dump was not found/);
+    expect(result.error).toMatch(/Settings → General/);
   });
 });

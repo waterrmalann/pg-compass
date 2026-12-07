@@ -451,6 +451,7 @@ Coverage matrix update: add a row "Row edit (multi-field atomic)" with Yes / Yes
 
 ### Follow-up (deferred per the doc's open decisions)
 
-- E2E coverage (`row-edit.e2e.spec.ts`) is left for a separate pass — the unit + integration matrix already exercises gating, atomicity, and the failure surface.
+- E2E coverage landed in a later pass: read-only mode hides the affordance in Table and Card View, a two-field save persists in one update, per-field revert, Undo from the toast restores both values, a CHECK-violating save keeps the dialog and drafts, and Cancel confirms before discarding. Still not covered end to end: Set NULL, the no-PK table and view cases (both covered by unit tests), and Card View editing.
 - Pencil column position (leading gutter) shipped as proposed; revisit after a UX pass.
 - Confirm-discard on Cancel is always-on; can be softened later.
+- **Tables without a primary key (2026-12-07).** The row editor now opens for ordinary tables without a primary key. The row is found by its location (`ctid` plus a content hash) instead of a key, every column is editable, and a quiet line under the title says the row is found by its physical location. Undo targets the location the save returned. See [CTID_ROW_IDENTITY_ADR.md](../decisions/CTID_ROW_IDENTITY_ADR.md).

@@ -30,7 +30,11 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { toastSuccessWithUndo, type UndoOutcome } from "@/lib/undo-toast";
 import type {
   ColumnInfo,
+  InsertRowResult,
+  RowLocation,
+  RowLocationChange,
   UpdateRowFieldChange,
+  UpdateRowResult,
 } from "@/shared/types/table-data";
 import {
   editorFor,
@@ -50,13 +54,24 @@ export interface RowEditDialogProps {
   primaryKey: string[];
   /** PK values, edit mode only. */
   pkValues?: unknown[];
+  /**
+   * The row's location (edit mode), for a table without a primary key.
+   * Writes find the row by it instead of a key.
+   */
+  rowLocation?: RowLocation | null;
   schema: string;
   table: string;
   connectionId: string;
   /** `edit` (default) sends an UPDATE; `insert` sends an INSERT. */
   mode?: RowEditorMode;
-  /** Called with the saved row (from `RETURNING *`). */
-  onRowUpdated: (row: Record<string, unknown>) => void;
+  /**
+   * Called with the saved row (from `RETURNING *`). `location` is set when
+   * the row was found by its location.
+   */
+  onRowUpdated: (
+    row: Record<string, unknown>,
+    location?: RowLocationChange,
+  ) => void;
   /** Called when Undo removes a row this dialog inserted. */
   onRowDeleted?: () => void;
   onClose: () => void;
@@ -64,10 +79,20 @@ export interface RowEditDialogProps {
 
 const EMPTY_ROW: Record<string, unknown> = {};
 
+/** The before/after locations of a write that found its row by location. */
+function locationChange(
+  from: RowLocation | null,
+  to: RowLocation | null | undefined,
+): RowLocationChange | undefined {
+  if (from === null || to === null || to === undefined) return undefined;
+  return { from, to };
+}
+
 export function RowEditDialog(props: Readonly<RowEditDialogProps>) {
   const mode: RowEditorMode = props.mode ?? "edit";
   const isInsert = mode === "insert";
   const row = props.row ?? EMPTY_ROW;
+  const openedLocation = isInsert ? null : (props.rowLocation ?? null);
 
   const pkSet = useMemo(() => new Set(props.primaryKey), [props.primaryKey]);
 
@@ -163,6 +188,7 @@ export function RowEditDialog(props: Readonly<RowEditDialogProps>) {
    */
   async function restoreChangedFields(
     changedNames: string[],
+    location: RowLocation | null,
   ): Promise<UndoOutcome> {
     const restoreChanges: UpdateRowFieldChange[] = [];
     for (const col of changedNames) {
@@ -193,12 +219,16 @@ export function RowEditDialog(props: Readonly<RowEditDialogProps>) {
       table: props.table,
       pkColumns: props.primaryKey,
       pkValues: props.pkValues ?? [],
+      ...(location === null ? {} : { rowLocation: location }),
       changes: restoreChanges,
     });
     if (!response.success || !response.data) {
       return { ok: false, error: response.error ?? "Unknown error" };
     }
-    props.onRowUpdated(response.data.row);
+    props.onRowUpdated(
+      response.data.row,
+      locationChange(location, response.data.rowLocation),
+    );
     return { ok: true };
   }
 
@@ -218,7 +248,10 @@ export function RowEditDialog(props: Readonly<RowEditDialogProps>) {
     return { ok: true };
   }
 
-  function announceSaved(savedRow: Record<string, unknown>) {
+  function announceSaved(
+    savedRow: Record<string, unknown>,
+    savedLocation: RowLocation | null,
+  ) {
     if (!isInsert) {
       const changedNames = changedColumns.map(([col]) => col);
       const message =
@@ -226,7 +259,7 @@ export function RowEditDialog(props: Readonly<RowEditDialogProps>) {
           ? "Row updated"
           : `${String(changeCount)} fields updated`;
       toastSuccessWithUndo(message, {
-        undo: () => restoreChangedFields(changedNames),
+        undo: () => restoreChangedFields(changedNames, savedLocation),
         undoneMessage:
           changeCount === 1
             ? "Restored the previous value"
@@ -305,6 +338,7 @@ export function RowEditDialog(props: Readonly<RowEditDialogProps>) {
             table: props.table,
             pkColumns: props.primaryKey,
             pkValues: props.pkValues ?? [],
+            ...(openedLocation === null ? {} : { rowLocation: openedLocation }),
             changes: validatedChanges,
           });
       if (!response.success || !response.data) {
@@ -314,8 +348,15 @@ export function RowEditDialog(props: Readonly<RowEditDialogProps>) {
         });
         return;
       }
-      props.onRowUpdated(response.data.row);
-      announceSaved(response.data.row);
+      // Only an update that found its row by location returns a new one.
+      const saved: UpdateRowResult | InsertRowResult = response.data;
+      const savedLocation =
+        "rowLocation" in saved ? (saved.rowLocation ?? null) : null;
+      props.onRowUpdated(
+        saved.row,
+        locationChange(openedLocation, savedLocation),
+      );
+      announceSaved(saved.row, savedLocation);
       props.onClose();
     } catch (err) {
       toast.error(isInsert ? "Insert failed" : "Update failed", {
@@ -354,16 +395,26 @@ export function RowEditDialog(props: Readonly<RowEditDialogProps>) {
               {props.schema}.{props.table}
             </span>
           </DialogTitle>
-          <DialogDescription className="font-mono text-xs">
-            {isInsert
-              ? "Leave a field blank to use its column default."
-              : props.primaryKey
-                  .map(
-                    (col, index) =>
-                      `${col} = ${formatPrimaryKeyValue((props.pkValues ?? [])[index])}`,
-                  )
-                  .join(", ")}
-          </DialogDescription>
+          {openedLocation === null ? (
+            <DialogDescription className="font-mono text-xs">
+              {isInsert
+                ? "Leave a field blank to use its column default."
+                : props.primaryKey
+                    .map(
+                      (col, index) =>
+                        `${col} = ${formatPrimaryKeyValue((props.pkValues ?? [])[index])}`,
+                    )
+                    .join(", ")}
+            </DialogDescription>
+          ) : (
+            <DialogDescription
+              className="text-xs"
+              data-testid="row-editor-location-hint"
+            >
+              No primary key, so this row is found by its physical location.
+              Refresh first if it may have changed elsewhere.
+            </DialogDescription>
+          )}
         </DialogHeader>
 
         <ScrollArea className="max-h-[60vh] pr-2">

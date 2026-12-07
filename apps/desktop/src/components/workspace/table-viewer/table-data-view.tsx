@@ -44,10 +44,11 @@ export function TableDataView({
   // Row-edit affordance gating: when off, the gutter column is not rendered
   // at all — no header, no per-row cell. This is the same DOM contract as
   // EditableCell's read-only gate.
-  const showRowEdit =
-    !editContext.readOnly &&
-    editContext.primaryKey !== null &&
-    editContext.primaryKey.length > 0;
+  // A table without a primary key is edited by row location.
+  const hasRowIdentity =
+    (editContext.primaryKey !== null && editContext.primaryKey.length > 0) ||
+    editContext.rowLocations !== null;
+  const showRowEdit = !editContext.readOnly && hasRowIdentity;
 
   return (
     <div className="h-full overflow-auto" data-testid="table-data-scroll">
@@ -81,6 +82,7 @@ export function TableDataView({
           {rows.map((row, rowIndex) => {
             const rowKey = `row-${String(rowIndex)}`;
             const pkValues = pkValuesFor(row, editContext.primaryKey);
+            const rowLocation = editContext.rowLocations?.[rowIndex] ?? null;
             return (
               <TableRow key={rowKey} className="group">
                 {/* Sticky, so it needs an opaque card fill. --muted is
@@ -101,11 +103,12 @@ export function TableDataView({
                         row={row}
                         readOnly={editContext.readOnly}
                         primaryKey={editContext.primaryKey}
+                        rowLocation={rowLocation}
                         schema={editContext.schema}
                         table={editContext.table}
                         connectionId={editContext.connectionId}
-                        onRowUpdated={(updated) =>
-                          editContext.onRowUpdated(rowIndex, updated)
+                        onRowUpdated={(updated, location) =>
+                          editContext.onRowUpdated(rowIndex, updated, location)
                         }
                       />
                     ) : null}
@@ -124,12 +127,17 @@ export function TableDataView({
                           readOnly={editContext.readOnly}
                           primaryKey={editContext.primaryKey}
                           pkValues={pkValues}
+                          rowLocation={rowLocation}
                           schema={editContext.schema}
                           table={editContext.table}
                           connectionId={editContext.connectionId}
                           variant="cell"
-                          onRowUpdated={(updated) =>
-                            editContext.onRowUpdated(rowIndex, updated)
+                          onRowUpdated={(updated, location) =>
+                            editContext.onRowUpdated(
+                              rowIndex,
+                              updated,
+                              location,
+                            )
                           }
                         />
                       </div>

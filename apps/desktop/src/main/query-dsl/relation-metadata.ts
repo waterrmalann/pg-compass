@@ -72,6 +72,7 @@ export function classifyTypeFamily(
 
 interface RelationKindRow {
   relkind: string;
+  relhassubclass: boolean;
 }
 
 interface ColumnTypeRow {
@@ -94,7 +95,7 @@ export async function loadRelationMetadata(
 ): Promise<RelationMetadata> {
   const relation = await client.query<RelationKindRow>(
     `
-    SELECT c.relkind
+    SELECT c.relkind, c.relhassubclass
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = $1 AND c.relname = $2
@@ -102,6 +103,7 @@ export async function loadRelationMetadata(
     [schema, table],
   );
   const relkind = relation.rows[0]?.relkind;
+  const hasChildren = relation.rows[0]?.relhassubclass === true;
   if (!relkind) {
     throw new Error(`Relation ${schema}.${table} does not exist.`);
   }
@@ -157,5 +159,15 @@ export async function loadRelationMetadata(
     ? await resolvePrimaryKey(client, schema, table)
     : null;
 
-  return { kind: isTable ? "table" : "view", columns, primaryKey };
+  // relhassubclass can stay true after the last child is dropped; that only
+  // keeps a table read-only, never makes a location ambiguous.
+  const isOrdinaryTable = relkind === "r";
+  const ctidIdentity = isOrdinaryTable && !hasChildren && primaryKey === null;
+
+  return {
+    kind: isTable ? "table" : "view",
+    columns,
+    primaryKey,
+    ctidIdentity,
+  };
 }

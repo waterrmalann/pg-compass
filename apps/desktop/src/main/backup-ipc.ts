@@ -48,7 +48,7 @@ import {
   validateBackupInspectInput,
   validateBackupListDatabasesInput,
   validateBackupRestoreInput,
-} from "./ipc-validation";
+} from "./ipc-validation/backup";
 
 // ---------------------------------------------------------------------------
 // Helpers

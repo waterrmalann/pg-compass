@@ -147,7 +147,6 @@ export interface LocatePsqlOptions {
  * Otherwise PATH is searched first, then the common install folders.
  */
 export function locatePsql(options: LocatePsqlOptions): PsqlLocation {
-  const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const configuredPath = options.configuredPath.trim();
 
@@ -163,20 +162,8 @@ export function locatePsql(options: LocatePsqlOptions): PsqlLocation {
     };
   }
 
-  const onPath = findExecutable("psql", env, platform);
-  if (onPath) return { path: onPath, source: "path", platform };
-
-  const commonDirectories =
-    options.commonDirectories ?? commonPsqlDirectories(platform, env);
-  const inCommonFolder = findInDirectories(
-    "psql",
-    commonDirectories,
-    env,
-    platform,
-  );
-  if (inCommonFolder) {
-    return { path: inCommonFolder, source: "common", platform };
-  }
+  const found = searchPathThenCommonFolders("psql", options);
+  if (found) return { ...found, platform };
 
   return {
     path: null,
@@ -184,6 +171,66 @@ export function locatePsql(options: LocatePsqlOptions): PsqlLocation {
     platform,
     problem: "psql was not found on your PATH or in the usual install folders.",
   };
+}
+
+/** `command` on PATH, else in the usual install folders. */
+function searchPathThenCommonFolders(
+  command: string,
+  options: Omit<LocatePsqlOptions, "configuredPath">,
+): { path: string; source: "path" | "common" } | null {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+
+  const onPath = findExecutable(command, env, platform);
+  if (onPath) return { path: onPath, source: "path" };
+
+  const commonDirectories =
+    options.commonDirectories ?? commonPsqlDirectories(platform, env);
+  const inCommonFolder = findInDirectories(
+    command,
+    commonDirectories,
+    env,
+    platform,
+  );
+  if (inCommonFolder) return { path: inCommonFolder, source: "common" };
+
+  return null;
+}
+
+/**
+ * Finds `pg_dump` / `pg_restore` the way the shell finds psql: beside the
+ * configured psql (same install, same version), then on PATH, then in the
+ * usual install folders. Unlike psql there is no setting of their own, so a
+ * configured psql without them falls through to the search.
+ */
+export function locatePgTool(
+  command: "pg_dump" | "pg_restore",
+  options: LocatePsqlOptions,
+): string | null {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const configuredPsqlPath = options.configuredPath.trim();
+
+  if (configuredPsqlPath) {
+    const psqlDirectory = path.dirname(configuredPsqlPath);
+    const besidePsql = findInDirectories(
+      command,
+      [psqlDirectory],
+      env,
+      platform,
+    );
+    if (besidePsql) return besidePsql;
+  }
+
+  const found = searchPathThenCommonFolders(command, options);
+  return found?.path ?? null;
+}
+
+/** How to get `command` found, for the error a backup or restore shows. */
+export function pgToolNotFoundMessage(
+  command: "pg_dump" | "pg_restore",
+): string {
+  return `${command} was not found on your PATH or in the usual PostgreSQL install folders. Install the PostgreSQL client tools, add their bin folder to PATH, or set the psql path in Settings → General to a psql whose folder also contains ${command}.`;
 }
 
 /** `--dbname` takes the whole conninfo, so nothing else reaches libpq. */

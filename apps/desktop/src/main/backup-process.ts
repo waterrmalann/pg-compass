@@ -4,6 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import type { ConnectionConfig } from "../shared/types/connection";
 import { buildPgSslConfig } from "./pg-utils";
+import { getSettings } from "./settings-store";
+import { locatePgTool, pgToolNotFoundMessage } from "./shell-process";
+import { ensureTunnel } from "./ssh-tunnel";
 
 /** Connection details for one pg_dump / pg_restore invocation. */
 export interface PgToolTarget {
@@ -102,15 +105,24 @@ export async function prepareSslEnv(
   return { env, cleanup };
 }
 
+const TUNNEL_ADDRESS = "127.0.0.1";
+
 function buildUriDbname(
   uri: string,
   database: string,
   env: Record<string, string>,
+  tunnelPort: number | undefined,
 ): string {
   const url = new URL(uri);
   // libpq percent-decodes the whole path, so any database name round-trips.
   url.pathname = `/${encodeURIComponent(database)}`;
   url.searchParams.delete("dbname");
+  // Through a tunnel, libpq connects to `hostaddr` but still checks the
+  // server certificate against the URI's host name.
+  if (tunnelPort !== undefined) {
+    url.port = String(tunnelPort);
+    url.searchParams.set("hostaddr", TUNNEL_ADDRESS);
+  }
   // Keep the password out of the process arguments (visible to local users);
   // libpq falls back to PGPASSWORD. A `password` query parameter overrides
   // the userinfo one in libpq, so it wins here too.
@@ -126,33 +138,36 @@ function buildUriDbname(
   return url.toString();
 }
 
-/** Resolve how pg_dump / pg_restore / psql reach `database` on `connection`'s server. */
+/**
+ * Resolve how pg_dump / pg_restore / psql reach `database` on `connection`'s
+ * server, through its SSH tunnel when it has one.
+ */
 export async function resolvePgToolTarget(
   connection: ConnectionConfig,
   database: string,
 ): Promise<PgToolTarget> {
-  if (connection.ssh?.enabled) {
-    throw new Error(
-      `"${connection.label}" uses an SSH tunnel, which the PostgreSQL client tools (backup, restore and the shell) do not support.`,
-    );
-  }
-
+  const tunnelPort = await ensureTunnel(connection);
   const env: Record<string, string> = {};
   let dbname: string;
   if (connection.mode === "uri" && connection.uri) {
-    dbname = buildUriDbname(connection.uri, database, env);
+    dbname = buildUriDbname(connection.uri, database, env, tunnelPort);
   } else {
     const fields = connection.fields;
     if (!fields) {
       throw new Error('Connection fields are required when mode is "fields".');
     }
     env.PGPASSWORD = fields.password;
-    dbname = [
+    const port = tunnelPort ?? fields.port;
+    const conninfo = [
       `host=${quoteConninfoValue(fields.host)}`,
-      `port=${quoteConninfoValue(String(fields.port))}`,
+      `port=${quoteConninfoValue(String(port))}`,
       `user=${quoteConninfoValue(fields.user)}`,
       `dbname=${quoteConninfoValue(database)}`,
-    ].join(" ");
+    ];
+    if (tunnelPort !== undefined) {
+      conninfo.push(`hostaddr=${quoteConninfoValue(TUNNEL_ADDRESS)}`);
+    }
+    dbname = conninfo.join(" ");
   }
 
   const ssl = await prepareSslEnv(connection);
@@ -209,20 +224,23 @@ export interface ProcessResult {
   error?: string;
 }
 
-function describeSpawnError(command: string, err: Error): string {
+type PgToolCommand = "pg_dump" | "pg_restore";
+
+function describeSpawnError(command: PgToolCommand, err: Error): string {
   const code = (err as NodeJS.ErrnoException).code;
   if (code === "ENOENT") {
-    return `${command} not found. Install the PostgreSQL client tools (pg_dump/pg_restore) and ensure they're on your PATH.`;
+    return pgToolNotFoundMessage(command);
   }
   return err.message;
 }
 
 /**
- * Spawns a PostgreSQL client tool without a shell. Output lines are streamed
- * to `onLine`; `active.child` lets a cancel request kill the process.
+ * Spawns a PostgreSQL client tool without a shell, found like the shell's
+ * psql (see locatePgTool). Output lines are streamed to `onLine`;
+ * `active.child` lets a cancel request kill the process.
  */
 export function runPgTool(
-  command: "pg_dump" | "pg_restore",
+  command: PgToolCommand,
   args: string[],
   env: Record<string, string>,
   onLine: (line: string) => void,
@@ -236,7 +254,21 @@ export function runPgTool(
       return;
     }
 
-    const child = spawn(command, args, {
+    const configuredPsqlPath = getSettings().general.psqlPath;
+    const executable = locatePgTool(command, {
+      configuredPath: configuredPsqlPath,
+    });
+    if (!executable) {
+      resolve({
+        code: -1,
+        stdout: "",
+        stderr: "",
+        error: pgToolNotFoundMessage(command),
+      });
+      return;
+    }
+
+    const child = spawn(executable, args, {
       env: { ...process.env, ...env },
       shell: false,
     });

@@ -29,25 +29,31 @@ import {
 } from "./table-data-write";
 import { searchForeignKey } from "./table-data-fk";
 import {
-  validateCancelQueryParams,
-  validateDeleteRowParams,
-  validateDeleteRowsParams,
-  validateExecuteQueryParams,
+  validateImportOpenDialogOptions,
+  validateSaveDialogOptions,
+} from "./ipc-validation/dialogs";
+import {
   validateExportDataParams,
+  validateImportDataParams,
+  validateSqlDumpParams,
+} from "./ipc-validation/import-export";
+import {
+  validateCancelQueryParams,
+  validateExecuteQueryParams,
   validateGetJsonKeysParams,
   validateGetRowsParams,
-  validateImportDataParams,
-  validateImportOpenDialogOptions,
-  validateInsertRowParams,
   validatePreviewQuerySqlParams,
-  validateSaveDialogOptions,
   validateSearchForeignKeyParams,
-  validateSqlDumpParams,
   validateTableMetaParams,
-  validateToggleTriggerParams,
+} from "./ipc-validation/table-query";
+import {
+  validateDeleteRowParams,
+  validateDeleteRowsParams,
+  validateInsertRowParams,
   validateUpdateCellParams,
   validateUpdateRowParams,
-} from "./ipc-validation";
+} from "./ipc-validation/table-write";
+import { validateToggleTriggerParams } from "./ipc-validation/triggers";
 import {
   approveSavePath,
   consumeApprovedSavePath,

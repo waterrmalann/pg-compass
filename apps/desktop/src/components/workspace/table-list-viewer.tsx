@@ -2,20 +2,11 @@ import { useMemo, useState } from "react";
 import { RelationListTable } from "@/components/workspace/relation-list-table";
 import { ViewerShell } from "@/components/workspace/viewer-shell";
 import { useWorkspace } from "@/hooks/use-workspace";
+import { formatEstimatedRowCount } from "@/lib/utils";
 import type { TableListViewerPath } from "@/shared/types/workspace";
 
 interface TableListViewerProps {
   path: TableListViewerPath;
-}
-
-function formatEstimatedRowCount(
-  value: number | null | undefined,
-): string | null {
-  if (value == null) {
-    return null;
-  }
-
-  return new Intl.NumberFormat().format(value);
 }
 
 export function TableListViewer({ path }: Readonly<TableListViewerProps>) {

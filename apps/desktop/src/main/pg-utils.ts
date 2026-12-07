@@ -1,10 +1,12 @@
 import { Client, Pool } from "pg";
 import type { PoolClient, QueryConfig } from "pg";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import net from "node:net";
+import tls from "node:tls";
+import { parse as parseConnectionString } from "pg-connection-string";
 import type { ConnectionConfig } from "../shared/types/connection";
+import { readConnectionFile } from "./connection-files";
 import { getConnectionById } from "./connection-store";
+import { closeAllTunnels, closeTunnel, ensureTunnel } from "./ssh-tunnel";
 
 type ExtendedQueryConfig = QueryConfig & { queryMode: "extended" };
 
@@ -20,15 +22,24 @@ export function extendedQuery(text: string): ExtendedQueryConfig {
 // Connection config
 // ---------------------------------------------------------------------------
 
-/** Build a pg connection config from a ConnectionConfig. */
-export function buildPgConfig(connection: ConnectionConfig) {
-  // The SSH tunnel option is validated, encrypted, and stored, but no tunnel
-  // is actually established anywhere connections are made — refuse rather
-  // than silently connecting directly to `fields.host`/`uri`, which would
-  // give the user a false sense of their traffic being tunneled.
-  if (connection.ssh?.enabled) {
+export interface PgConfigOptions {
+  /** Local port of the connection's SSH tunnel (see ssh-tunnel.ts). */
+  tunnelPort?: number;
+}
+
+/**
+ * Build a pg connection config from a ConnectionConfig. A tunnelled
+ * connection needs its tunnel's port: use resolvePgConfig, which opens it.
+ */
+export function buildPgConfig(
+  connection: ConnectionConfig,
+  options: PgConfigOptions = {},
+) {
+  // Never connect straight to the database host when the user asked for a
+  // tunnel: that would send their traffic somewhere they did not intend.
+  if (connection.ssh?.enabled && options.tunnelPort === undefined) {
     throw new Error(
-      `"${connection.label}" has an SSH tunnel enabled, but SSH tunneling is not yet supported. Disable it on this connection to connect directly.`,
+      `"${connection.label}" connects through an SSH tunnel that is not open.`,
     );
   }
 
@@ -41,7 +52,63 @@ export function buildPgConfig(connection: ConnectionConfig) {
     config.ssl = buildPgSslConfig(connection);
   }
 
+  if (options.tunnelPort !== undefined) {
+    return buildTunnelledPgConfig(config, options.tunnelPort);
+  }
+
   return config;
+}
+
+/**
+ * Route a pg config through the tunnel. node-pg lets a connection string's
+ * settings (sslmode included) override explicit keys, so a URI is expanded
+ * here first, the way node-pg would, to make the TLS options final.
+ */
+function buildTunnelledPgConfig(
+  config: Record<string, unknown>,
+  tunnelPort: number,
+): Record<string, unknown> {
+  let expanded = config;
+  if (typeof config.connectionString === "string") {
+    const { connectionString, ...explicit } = config;
+    expanded = { ...explicit, ...parseConnectionString(connectionString) };
+  }
+
+  if (expanded.ssl) {
+    const databaseHost = String(expanded.host ?? "");
+    const ssl: tls.ConnectionOptions =
+      expanded.ssl === true ? {} : { ...(expanded.ssl as object) };
+    // node-pg sets no TLS servername for an IP address host, so Node would
+    // check the certificate against the tunnel's 127.0.0.1 instead.
+    ssl.checkServerIdentity = (_tunnelHost, certificate) =>
+      tls.checkServerIdentity(databaseHost, certificate);
+    expanded.ssl = ssl;
+  }
+
+  expanded.stream = createTunnelStream(tunnelPort);
+  return expanded;
+}
+
+/**
+ * node-pg still believes it connects to the database host, so TLS checks the
+ * certificate against that name; only the socket goes to the tunnel.
+ */
+function createTunnelStream(tunnelPort: number): () => net.Socket {
+  return () => {
+    const socket = new net.Socket();
+    const connect = socket.connect.bind(socket);
+    const connectToTunnel = () => connect(tunnelPort, "127.0.0.1");
+    socket.connect = connectToTunnel as typeof socket.connect;
+    return socket;
+  };
+}
+
+/** buildPgConfig, opening the connection's SSH tunnel first when it has one. */
+export async function resolvePgConfig(
+  connection: ConnectionConfig,
+): Promise<Record<string, unknown>> {
+  const tunnelPort = await ensureTunnel(connection);
+  return buildPgConfig(connection, { tunnelPort });
 }
 
 /**
@@ -54,8 +121,10 @@ export function buildPgConfig(connection: ConnectionConfig) {
 export function buildPgConfigForDatabase(
   connection: ConnectionConfig,
   database: string,
+  options: PgConfigOptions = {},
 ): Record<string, unknown> {
-  const baseConfig = buildPgConfig(connection);
+  // Tunnelled configs are already expanded from the URI (no connectionString).
+  const baseConfig = buildPgConfig(connection, options);
   if (typeof baseConfig.connectionString !== "string") {
     return { ...baseConfig, database };
   }
@@ -147,47 +216,6 @@ function looksLikeBase64(value: string): boolean {
   return value.startsWith("LS0t") && /^[A-Za-z0-9+/]+={0,2}$/.test(value);
 }
 
-// Matches a Windows UNC path (`\\server\share\...`) or its POSIX-style
-// double-slash alias (`//server/share/...`), but not a normal absolute path
-// (`/etc/...`) or the `\\?\` local extended-length prefix. A bare
-// `fs.readFileSync` on a UNC path makes the OS open an SMB connection to
-// whatever host the string names — a known technique (forced NTLM
-// authentication / SMB relay) for leaking or relaying the current user's
-// Windows credentials to an attacker-controlled server, and on any OS it's
-// an oracle for probing arbitrary network-reachable paths. SSL cert/key/CA
-// paths are meant to name a local file, so network paths are rejected.
-const UNC_PATH_PATTERN = /^\\\\[^?\\]|^\/\/[^/]/;
-
-function readConnectionFile(filePath: string, label: string): string {
-  const trimmed = filePath.trim();
-  if (UNC_PATH_PATTERN.test(trimmed)) {
-    throw new Error(
-      `${label} path must be a local file path, not a network (UNC) path: "${filePath}".`,
-    );
-  }
-  const resolvedPath = resolveUserPath(trimmed);
-  try {
-    return fs.readFileSync(resolvedPath, "utf8");
-  } catch (err) {
-    const message = (err as Error).message;
-    throw new Error(
-      `Could not read ${label} file at "${filePath}": ${message}`,
-    );
-  }
-}
-
-function resolveUserPath(filePath: string): string {
-  if (filePath === "~") {
-    return os.homedir();
-  }
-
-  if (filePath.startsWith(`~${path.sep}`) || filePath.startsWith("~/")) {
-    return path.join(os.homedir(), filePath.slice(2));
-  }
-
-  return filePath;
-}
-
 /** Quote a PostgreSQL identifier to prevent SQL injection. */
 export function quoteIdent(name: string): string {
   return `"${name.replaceAll('"', '""')}"`;
@@ -221,16 +249,85 @@ export async function quoteLiteral(
 // ---------------------------------------------------------------------------
 
 const pools = new Map<string, Pool>();
+/**
+ * Bumped by destroyPool, so a pool whose config was resolved before an edit
+ * or delete (while its tunnel opened) is never cached.
+ */
+const poolGenerations = new Map<string, number>();
+
+/**
+ * Log a connection error without the error object itself: pg-pool attaches
+ * the client (and so its config, password included) to idle-client errors.
+ */
+function logConnectionError(source: string, err: unknown): void {
+  const message = err instanceof Error ? err.message : String(err);
+  const code = (err as { code?: unknown } | null)?.code;
+  const codeSuffix = typeof code === "string" ? ` (${code})` : "";
+  console.error(`[pg-utils] ${source}: ${message}${codeSuffix}`);
+}
+
+// SQLSTATEs after which the server has closed (or is closing) the session:
+// class 08 (connection exception), admin/crash shutdown, cannot connect now.
+const CONNECTION_SQLSTATE_PREFIX = "08";
+const SESSION_ENDED_SQLSTATES = new Set(["57P01", "57P02", "57P03"]);
+/**
+ * Node socket errors that mean the connection is gone. Other Node codes
+ * (ENOENT, EACCES, ERR_*) come from file or argument work inside a callback
+ * and leave the session healthy.
+ */
+const SOCKET_ERROR_CODES = new Set([
+  "ECONNRESET",
+  "EPIPE",
+  "ETIMEDOUT",
+  "ECONNREFUSED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ECONNABORTED",
+]);
+
+/**
+ * True when an error means the client's connection is unusable, as opposed
+ * to an ordinary SQL error after which the session is still healthy.
+ */
+export function isConnectionLevelError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const code = (err as { code?: unknown }).code;
+  if (typeof code === "string") {
+    if (code.startsWith(CONNECTION_SQLSTATE_PREFIX)) return true;
+    if (SESSION_ENDED_SQLSTATES.has(code)) return true;
+    if (SOCKET_ERROR_CODES.has(code)) return true;
+    return false;
+  }
+  return /connection terminated|not queryable/i.test(err.message);
+}
 
 /** Get or create a connection pool for a given connection ID. */
-function getOrCreatePool(connectionId: string): Pool {
-  let pool = pools.get(connectionId);
-  if (pool) return pool;
+async function getOrCreatePool(connectionId: string): Promise<Pool> {
+  const existing = pools.get(connectionId);
+  if (existing) return existing;
 
   const connection = getConnectionById(connectionId);
   if (!connection) throw new Error("Connection not found.");
 
-  pool = new Pool({ ...buildPgConfig(connection), max: 5 });
+  const generation = poolGenerations.get(connectionId) ?? 0;
+  const config = await resolvePgConfig(connection);
+  if ((poolGenerations.get(connectionId) ?? 0) !== generation) {
+    // The connection changed while its tunnel opened: use the new settings.
+    return getOrCreatePool(connectionId);
+  }
+  // Another caller may have created the pool while the tunnel opened.
+  const created = pools.get(connectionId);
+  if (created) return created;
+
+  const pool = new Pool({ ...config, max: 5 });
+  // An idle client whose connection drops (server restart,
+  // pg_terminate_backend, idle_session_timeout, sleep) makes the pool emit
+  // `error`; without a listener that is an uncaught exception in the main
+  // process. pg-pool has already removed the broken client, so the next
+  // query opens a fresh connection; the rest of the pool stays usable.
+  pool.on("error", (err) => {
+    logConnectionError(`idle connection lost (${connectionId})`, err);
+  });
   pools.set(connectionId, pool);
   return pool;
 }
@@ -240,13 +337,51 @@ export async function withPoolClient<T>(
   connectionId: string,
   fn: (client: PoolClient) => Promise<T>,
 ): Promise<T> {
-  const pool = getOrCreatePool(connectionId);
+  const pool = await getOrCreatePool(connectionId);
   const client = await pool.connect();
+
+  // pg-pool removes its own error listener while a client is checked out,
+  // so a connection dropped mid-checkout would otherwise be uncaught. Any
+  // query in flight already rejects with the same error.
+  let clientError: Error | undefined;
+  const onClientError = (err: Error) => {
+    clientError = err;
+  };
+  client.on("error", onClientError);
+
+  let thrownConnectionError: Error | undefined;
   try {
     return await fn(client);
+  } catch (err) {
+    if (isConnectionLevelError(err)) {
+      thrownConnectionError = err as Error;
+    }
+    throw err;
   } finally {
-    client.release();
+    client.removeListener("error", onClientError);
+    // A truthy argument makes pg-pool destroy the client instead of reusing
+    // it. Ordinary SQL errors leave the session healthy, so only connection
+    // failures discard it.
+    const releaseError = clientError ?? thrownConnectionError;
+    if (releaseError) {
+      logConnectionError(
+        `discarding broken connection (${connectionId})`,
+        releaseError,
+      );
+    }
+    client.release(releaseError);
   }
+}
+
+/** Create a standalone client that cannot crash the process on a dropped connection. */
+function createStandaloneClient(config: Record<string, unknown>): Client {
+  const client = new Client(config);
+  // Errors during a query reject that query; this only stops an error
+  // emitted between queries from becoming an uncaught exception.
+  client.on("error", (err) => {
+    logConnectionError("dedicated connection lost", err);
+  });
+  return client;
 }
 
 /**
@@ -259,7 +394,7 @@ export async function withDedicatedClient<T>(
 ): Promise<T> {
   const connection = getConnectionById(connectionId);
   if (!connection) throw new Error("Connection not found.");
-  const client = new Client(buildPgConfig(connection));
+  const client = createStandaloneClient(await resolvePgConfig(connection));
   await client.connect();
   try {
     return await fn(client);
@@ -280,7 +415,10 @@ export async function withDatabaseClient<T>(
 ): Promise<T> {
   const connection = getConnectionById(connectionId);
   if (!connection) throw new Error("Connection not found.");
-  const client = new Client(buildPgConfigForDatabase(connection, database));
+  const tunnelPort = await ensureTunnel(connection);
+  const client = createStandaloneClient(
+    buildPgConfigForDatabase(connection, database, { tunnelPort }),
+  );
   await client.connect();
   try {
     return await fn(client);
@@ -289,19 +427,26 @@ export async function withDatabaseClient<T>(
   }
 }
 
-/** Destroy the pool for a specific connection (e.g. after config change or deletion). */
+/**
+ * Destroy the pool and SSH tunnel for a specific connection (e.g. after a
+ * config change or deletion).
+ */
 export async function destroyPool(connectionId: string): Promise<void> {
   const pool = pools.get(connectionId);
-  if (!pool) return;
   pools.delete(connectionId);
+  poolGenerations.set(
+    connectionId,
+    (poolGenerations.get(connectionId) ?? 0) + 1,
+  );
   try {
-    await pool.end();
+    await pool?.end();
   } catch (err) {
     console.error(`[pg-utils] destroyPool(${connectionId}) failed:`, err);
   }
+  await closeTunnel(connectionId);
 }
 
-/** Destroy all connection pools (e.g. on app quit). */
+/** Destroy all connection pools and SSH tunnels (e.g. on app quit). */
 export async function destroyAllPools(): Promise<void> {
   const entries = Array.from(pools.entries());
   pools.clear();
@@ -314,4 +459,5 @@ export async function destroyAllPools(): Promise<void> {
       }
     }),
   );
+  await closeAllTunnels();
 }

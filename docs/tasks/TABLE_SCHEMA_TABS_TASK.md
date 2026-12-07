@@ -18,6 +18,8 @@ The table list viewer is a content view that shows the list of tables in a schem
 
 > [!IMPORTANT]
 > The table data viewer (and the view data viewer) with the actual data of the table, structure, indexes, etc. is a separate viewer and is not the scope of this task. We will implement that at a later stage.
+>
+> **Status:** Shipped. See `TABLE_VIEWER.md`.
 
 ## View List Viewer
 

@@ -42,7 +42,11 @@ export interface PgDatabaseInfo {
   allowConnections: boolean;
   /** Owner of the database. */
   owner: string;
-  /** Pretty-printed size (e.g. "12 MB"). */
+  /**
+   * Pretty-printed size estimate (e.g. "12 MB") from the database's own
+   * catalog page counts, read with `schemaCount`. Null when that database
+   * couldn't be reached or has no page counts yet.
+   */
   size: string | null;
   /**
    * Number of non-system schemas, read while actually connected to this

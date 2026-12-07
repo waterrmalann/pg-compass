@@ -14,6 +14,17 @@ export function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+/**
+ * Stores are created when their module is first imported, which can happen
+ * before a test points PG_COMPASS_STORE_DIR somewhere. The test setup files
+ * default it to a throwaway directory so tests never touch the real profile.
+ */
+export function setThrowawayStoreDir(): string {
+  const storeDir = createTempDir("pg-compass-test-store-");
+  process.env.PG_COMPASS_STORE_DIR = storeDir;
+  return storeDir;
+}
+
 export function writeStoreFiles(
   storeDir: string,
   options: SeedStoreOptions = {},

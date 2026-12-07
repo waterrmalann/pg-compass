@@ -25,7 +25,7 @@ function parseVector(value: unknown): number[] | null {
   return null;
 }
 
-function ExpandableVector({ vector }: { vector: number[] }) {
+function ExpandableVector({ vector }: Readonly<{ vector: number[] }>) {
   const [expanded, setExpanded] = useState(false);
 
   const preview = vector

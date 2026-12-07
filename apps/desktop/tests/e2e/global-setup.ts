@@ -28,10 +28,16 @@ export default async function globalSetup(config: FullConfig) {
 
   writeStoreFiles(storeDir, { connections: [connection] });
 
-  execSync("pnpm exec electron-forge package", {
-    cwd: process.cwd(),
-    stdio: "inherit",
-  });
+  try {
+    execSync("pnpm exec electron-forge package", {
+      cwd: process.cwd(),
+      stdio: "inherit",
+    });
+  } catch (error) {
+    // No teardown is registered yet, so a failed build would leak the database.
+    await seeded.cleanup();
+    throw error;
+  }
 
   const runtimeStatePath = String(config.metadata.runtimeStatePath);
   fs.mkdirSync(path.dirname(runtimeStatePath), { recursive: true });

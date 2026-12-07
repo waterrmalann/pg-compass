@@ -30,6 +30,8 @@ instead of full `COUNT(*)`.
 
 ## Query Timeouts
 
-Prevent runaway queries.
+Prevent runaway queries. Settings → General → Query timeout (seconds, default 30, 0 = no limit) applies `statement_timeout` to Data tab row loading and Query tab execution. The main process re-reads it per query and sets it transaction-local, so it never leaks to pooled sessions. It only tightens: a stricter server, database or role `statement_timeout` stays in force, and the error then names the server's limit instead of Settings. Exports, imports, backups and role DDL are not limited. Internal metadata reads keep their own short timeouts (JSON key sampling 5 s, ER diagram 15 s). See `docs/decisions/QUERY_TIMEOUT_ADR.md`.
 
-Add configurable timeout.
+## Dropped Connections
+
+Every pool and standalone client has an `error` listener, so a dropped connection (server restart, `pg_terminate_backend`, idle timeout, sleep) is logged instead of crashing the main process. A client that fails with a connection-level error is destroyed rather than returned to the pool; ordinary SQL errors keep the client. The next query opens a fresh connection.

@@ -10,6 +10,8 @@
 
 An "Advanced Configuration" section can be toggled to show additional fields for manual entry of connection parameters or SSL and SSH configurations. SSL certificate/key fields and SSH private-key auth use the desktop file picker while still storing editable paths. Expand possibilities based on what `node-postgres` supports.
 
+> **Update (2026-12-07):** SSH tunnels work. They use password or private key sign-in, and the first connection asks you to trust the SSH host's fingerprint. See `docs/decisions/SSH_TUNNEL_ADR.md`.
+
 A connection should be persisted to local storage (use `electron-store` for this) so that it is available across app restarts. Connections can be edited or deleted from the sidebar. A connection can also be favourited for quick access.
 
 If a color is associated with a connection, the sidebar entry should be tinted with that color to make it visually easier to identify.
@@ -40,7 +42,7 @@ Connections are available in the sidebar. A "Connect" button is visible on hover
 | `src/preload.ts`                                      | `contextBridge.exposeInMainWorld('connectionApi', ...)` with typed wrappers                             |
 | `src/electron.d.ts`                                   | Global `Window.connectionApi` type declaration                                                          |
 | `src/hooks/use-connections.tsx`                       | React context + `useConnections()` hook with full CRUD operations                                       |
-| `src/components/connections/ConnectionFormDialog.tsx` | Modal for creating/editing connections (URI or fields, color picker, advanced SSL/SSH)                  |
+| `src/components/connections/connection-form-dialog.tsx` | Modal for creating/editing connections (URI or fields, color picker, advanced SSL)                    |
 | `src/components/connections/ConnectionItem.tsx`       | Sidebar list item with connect, expand, edit, favourite, delete                                         |
 | `src/components/ui/label.tsx`                         | shadcn Label component                                                                                  |
 | `src/components/ui/sonner.tsx`                        | Sonner toast wrapper                                                                                    |

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Search, Shield, Users, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -43,11 +43,20 @@ export function RoleList({
   );
 
   const [category, setCategory] = useState<RoleCategory>("users");
+  // The selection the tab last followed. Snapshot refreshes replace `roles`
+  // without changing the selection; they must not undo the user's tab choice.
+  const followedSelectionRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!selectedRoleName) return;
+    if (!selectedRoleName) {
+      followedSelectionRef.current = null;
+      return;
+    }
+    if (followedSelectionRef.current === selectedRoleName) return;
     const role = roles.find((r) => r.name === selectedRoleName);
+    // A just-created role may only appear with the next snapshot.
     if (!role) return;
+    followedSelectionRef.current = selectedRoleName;
     setCategory(role.canLogin ? "users" : "roles");
   }, [selectedRoleName, roles]);
 

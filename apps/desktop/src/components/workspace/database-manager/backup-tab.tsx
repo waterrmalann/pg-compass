@@ -78,10 +78,11 @@ export function BackupTab({
   const { databases, loading: loadingDatabases } =
     useDatabaseList(connectionId);
 
+  // Keep the chosen database while it still exists, else pick the first one.
   useEffect(() => {
-    if (database && databases.includes(database)) return;
-    setDatabase(databases[0] ?? "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setDatabase((current) =>
+      current && databases.includes(current) ? current : (databases[0] ?? ""),
+    );
   }, [databases]);
 
   useEffect(() => {

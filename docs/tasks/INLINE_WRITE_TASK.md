@@ -410,9 +410,9 @@ Coverage-matrix update: add a row "Cell edit (text, json, postgis)" with Yes / Y
 ### Decisions locked in (2026-04-20)
 
 1. **PostGIS map.** Use Leaflet (`react-leaflet`) for click-to-place Point editing and visualization of other geometries.
-2. **Undo toast.** Deferred to Phase 2.
-3. **Query tab edits.** Deferred to Phase 2.
-4. **`ctid`-based editing for no-PK tables.** Deferred to Phase 2.
+2. **Undo toast.** Deferred to Phase 2. Shipped — toasts for reversible actions offer Undo.
+3. **Query tab edits.** Deferred to Phase 2. Declined 2026-12-07: arbitrary SQL results (joins, expressions, aggregates) have no reliable row source, and the Data tab's query DSL now covers filtered editing on a single table. Users edit from the Data tab.
+4. **`ctid`-based editing for no-PK tables.** Deferred to Phase 2. Shipped 2026-12-07 — see Follow-up polish.
 
 ---
 
@@ -424,7 +424,7 @@ Coverage-matrix update: add a row "Cell edit (text, json, postgis)" with Yes / Y
 - **Two-layer read-only gate.** The renderer hides every edit affordance when `settings.general.readOnlyMode` is true, and the main-process handler re-reads the setting from `electron-store` and rejects the write independently. Tests cover both layers.
 - **`pgCast` allowlist.** The handler validates the pgCast string against a fixed allowlist (`text`, `int4`, `jsonb`, `geometry`, …) and refuses anything outside it. Unknown casts never reach the SQL builder.
 - **`UPDATE … RETURNING *`.** On success, the fresh row is returned to the renderer so the optimistic replacement matches whatever defaults/triggers the database applied.
-- **Row identity.** The handler requires non-empty `pkColumns` + `pkValues`. Views and PK-less tables surface `primaryKey: null` from `TableRowsResult`, which the renderer uses to disable edit affordances entirely.
+- **Row identity.** The handler requires the primary key columns and their values, or (since 2026-12-07) a row location for a table without a primary key. Views report no primary key and no locations, which the renderer uses to disable edit affordances entirely.
 
 ### Frontend (Renderer)
 
@@ -444,3 +444,4 @@ Coverage-matrix update: add a row "Cell edit (text, json, postgis)" with Yes / Y
 ### Follow-up polish
 
 - **Enum dropdowns.** Enum columns no longer fall through to the text fallback. `ColumnInfo` carries `enumLabels` and a catalog-derived `enumPgCast`, the edit dialog renders a `<select>`, and the write path accepts schema-qualified enum casts so non-`public` enum types work correctly.
+- **Tables without a primary key (2026-12-07).** Ordinary tables with no primary key and no inheritance children are editable. Each row is found by its `ctid` plus a hash of its content, both read with the page and kept out of the row data; a write that finds the row changed, moved or deleted since it was loaded fails with a "refresh and try again" error, and a successful one returns the row's new location so it can be edited again (or undone) without a refresh. Views, foreign tables and partitioned or inheritance parents stay read-only. See [CTID_ROW_IDENTITY_ADR.md](../decisions/CTID_ROW_IDENTITY_ADR.md). Covered by renderer unit tests (gating, save and Undo by location), IPC validation tests and integration cases on PGlite and PostgreSQL (duplicate rows, repeated edits, stale and reused locations, views, parents, read-only mode).

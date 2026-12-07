@@ -34,10 +34,12 @@ import {
   validateRenameRoleInput,
   validateRolesSnapshotInput,
   validateSetDbAccessLevelInput,
-  validateSetTriggerEnabledInput,
   validateTableRestrictionInput,
+} from "./ipc-validation/roles";
+import {
+  validateSetTriggerEnabledInput,
   validateTriggerListInput,
-} from "./ipc-validation";
+} from "./ipc-validation/triggers";
 
 export function registerRolesHandlers(): void {
   registerIpcHandler(

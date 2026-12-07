@@ -26,7 +26,7 @@ Accepted (2026-09-27). This supersedes "database backups" as a non-goal in `PROJ
 
 ## Consequences
 
-- Backup and restore need `pg_dump`/`pg_restore` on `PATH`, ideally matching the server's major version. The rest of the app stays zero-configuration.
+- Backup and restore need local `pg_dump`/`pg_restore`, ideally matching the server's major version. They are found like the shell's psql (`DB_SHELL_ADR.md`): in the folder of the configured psql path, then on `PATH`, then in the usual install folders (the Windows installer never touches `PATH`). There is no separate setting; the not-found error explains the options. The rest of the app stays zero-configuration.
 - Verified SSL without a custom CA relies on `PGSSLROOTCERT=system`, which needs libpq 16 or newer. Older client tools fail closed.
 - `--no-owner --no-acl` dumps are portable between servers but do not preserve ownership or grants.
 - `pg_restore --clean` drops objects in the target before recreating them. The production confirmation and the optional pre-restore dump are the only safety nets.

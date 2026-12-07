@@ -54,6 +54,19 @@ describe("settings-store", () => {
       readOnlyMode: true,
       shellAccess: true,
       psqlPath: "",
+      queryTimeoutSeconds: 30,
     });
+  });
+
+  it("defaults the query timeout to 30 seconds and persists a change", async () => {
+    const { getSettings, updateSettings } =
+      await import("@/main/settings-store");
+    expect(getSettings().general.queryTimeoutSeconds).toBe(30);
+
+    updateSettings({ general: { queryTimeoutSeconds: 0 } });
+
+    vi.resetModules();
+    const reloaded = await import("@/main/settings-store");
+    expect(reloaded.getSettings().general.queryTimeoutSeconds).toBe(0);
   });
 });

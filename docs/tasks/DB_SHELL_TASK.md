@@ -16,12 +16,12 @@ Done.
 - [x] Turning Shell access off leaves open shell tabs in place but locks them: the terminal is grayed out and takes no input (also refused in the main process), and a warning note above it offers to turn access back on.
 - [x] Read-only mode starts `psql` with read-only transactions by default.
 - [x] Copy and paste: platform clipboard shortcuts; on Windows and Linux Ctrl+C copies a selection and otherwise interrupts `psql`.
-- [x] Find bar (Ctrl/⌘+F), Restart after exit, clear errors for a missing `psql`, a bad psql path, or an SSH-tunnelled connection.
+- [x] Find bar (Ctrl/⌘+F), Restart after exit, and clear errors for a missing `psql` or a bad psql path.
 - [x] psql lookup: a psql path setting (Settings → General, with Browse), else `PATH`, else the usual install folders per platform.
 - [x] Open shell is disabled with platform-specific install steps in its tooltip while psql cannot be found; re-checked on window focus.
 - [x] Packaging: `node-pty` is installed in the packaged app and unpacked from the asar archive.
+- [x] SSH-tunnelled connections open the shell through the connection's tunnel (2026-12-07).
 
-## Not done
+## Not done (declined, 2026-12-07)
 
-- Structured (JSON) result rendering.
-- An SSH tunnel for the shell.
+- Structured (JSON) result rendering. Declined: the shell is for psql's own workflows, and the Query tab already renders results as a grid or cards. Revisit only if users ask for it.

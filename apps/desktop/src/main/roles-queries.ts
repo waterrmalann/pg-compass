@@ -45,7 +45,6 @@ interface PgDatabaseRow {
   datistemplate: boolean;
   datallowconn: boolean;
   owner: string;
-  size: string | null;
   role_count: number | null;
   can_connect: boolean;
   can_create: boolean;
@@ -205,11 +204,6 @@ async function fetchDatabases(
       d.datistemplate,
       d.datallowconn,
       pg_catalog.pg_get_userbyid(d.datdba) AS owner,
-      -- pg_database_size() errors without CONNECT; CASE short-circuits it.
-      CASE
-        WHEN has_database_privilege(d.datname, 'CONNECT')
-          THEN pg_size_pretty(pg_database_size(d.datname))
-      END AS size,
       (
         SELECT COUNT(DISTINCT acl.grantee)::int
         FROM aclexplode(
@@ -229,9 +223,9 @@ async function fetchDatabases(
   return result.rows.map((row) => ({
     name: row.datname,
     owner: row.owner,
-    size: row.size,
-    // Schemas are a per-database catalog: filled in by
-    // computeEffectiveLevels only for databases it can actually reach.
+    // Size and schemas are read from each database's own catalog: filled in
+    // by computeEffectiveLevels only for databases it can actually reach.
+    size: null,
     schemaCount: null,
     roleCount: Number(row.role_count ?? 0),
     isTemplate: row.datistemplate,
@@ -269,7 +263,23 @@ interface DbAccessEvaluation {
   tables: PgTableAccess[];
   /** Non-system schema count, read while connected to the database. */
   schemaCount: number;
+  /** Pretty-printed size estimate, null until the catalog has page counts. */
+  size: string | null;
 }
+
+/**
+ * Database size estimated from the catalog (`relpages` of every relation
+ * times the block size), like the schema tree's table sizes. An exact
+ * `pg_database_size()` stats every file of the database, which took a minute
+ * per snapshot on servers with many databases (docs/PERFORMANCE.md).
+ */
+const DATABASE_SIZE_ESTIMATE_SQL = `
+  SELECT pg_size_pretty(
+    NULLIF(SUM(c.relpages), 0)::bigint
+      * current_setting('block_size')::bigint
+  ) AS size
+  FROM pg_class c
+`;
 
 function resolveTableLevel(
   row: PgTablePrivilegeRow,
@@ -317,6 +327,10 @@ async function computeDbAccess(
       [userName],
     );
 
+    const sizeResult = await client.query<{ size: string | null }>(
+      DATABASE_SIZE_ESTIMATE_SQL,
+    );
+
     const tables: PgTableAccess[] = tableResult.rows.map((row) => {
       const hasUsage = usageBySchema.get(row.table_schema) ?? false;
       return {
@@ -330,6 +344,7 @@ async function computeDbAccess(
       level: resolveDatabaseLevel(tables),
       tables,
       schemaCount: usageResult.rows.length,
+      size: sizeResult.rows[0]?.size ?? null,
     };
   });
 }
@@ -361,6 +376,7 @@ async function computeEffectiveLevels(
         level: access.level,
         tables: access.tables,
         schemaCount: access.schemaCount,
+        size: access.size,
       });
     } catch {
       result.push(database);

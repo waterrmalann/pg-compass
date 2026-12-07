@@ -24,7 +24,7 @@ import {
   validateShellSessionInput,
   validateShellStartInput,
   validateShellWriteInput,
-} from "./ipc-validation";
+} from "./ipc-validation/shell";
 
 // ---------------------------------------------------------------------------
 // Sessions

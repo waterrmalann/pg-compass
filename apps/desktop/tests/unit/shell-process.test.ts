@@ -11,6 +11,7 @@ import {
   findExecutable,
   findInDirectories,
   isExecutableFile,
+  locatePgTool,
   locatePsql,
   versionedDirectories,
 } from "@/main/shell-process";
@@ -279,6 +280,30 @@ describe("locating psql", () => {
         commonDirectories: [common],
       }),
     ).toEqual({ path: pathPsql, source: "path", platform: hostPlatform });
+  });
+
+  it("finds pg_dump beside the configured psql, then on PATH, then in the common folders", () => {
+    const hostDumpName = isWindows ? "pg_dump.EXE" : "pg_dump";
+    const psqlDir = makeDir();
+    const onPath = makeDir();
+    const common = makeDir();
+    const commonDump = makeExecutable(common, hostDumpName);
+    const options = {
+      configuredPath: path.join(psqlDir, hostPsqlName),
+      env: { PATH: onPath },
+      platform: hostPlatform,
+      commonDirectories: [common],
+    };
+
+    // A configured psql without pg_dump beside it falls through the search.
+    expect(locatePgTool("pg_dump", options)).toBe(commonDump);
+
+    const pathDump = makeExecutable(onPath, hostDumpName);
+    expect(locatePgTool("pg_dump", options)).toBe(pathDump);
+
+    const besidePsql = makeExecutable(psqlDir, hostDumpName);
+    expect(locatePgTool("pg_dump", options)).toBe(besidePsql);
+    expect(locatePgTool("pg_restore", options)).toBeNull();
   });
 
   it("explains when psql is nowhere", () => {

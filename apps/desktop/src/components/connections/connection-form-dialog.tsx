@@ -122,6 +122,26 @@ export function validateConnectionInput(
   return errors;
 }
 
+/** Field errors for an enabled SSH tunnel, keyed like the fieldset's inputs. */
+export function validateSshInput(ssh: SSHConfig): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (!ssh.enabled) return errors;
+
+  if (!ssh.host.trim()) {
+    errors.sshHost = "SSH host is required.";
+  }
+  if (!Number.isInteger(ssh.port) || ssh.port < 1 || ssh.port > 65535) {
+    errors.sshPort = "SSH port must be a number between 1 and 65535.";
+  }
+  if (!ssh.user.trim()) {
+    errors.sshUser = "SSH user is required.";
+  }
+  if (ssh.authMethod === "privateKey" && !ssh.privateKeyPath?.trim()) {
+    errors.sshKey = "Choose a private key file.";
+  }
+  return errors;
+}
+
 export function ConnectionFormDialog({
   open,
   onOpenChange,
@@ -206,9 +226,14 @@ export function ConnectionFormDialog({
       if (parsed) resolvedFields = { ...fields, ...parsed };
     }
 
-    const errs = validateConnectionInput(mode, uri, resolvedFields);
+    const sshErrors = validateSshInput(ssh);
+    const errs = {
+      ...validateConnectionInput(mode, uri, resolvedFields),
+      ...sshErrors,
+    };
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
+      if (Object.keys(sshErrors).length > 0) setAdvancedOpen(true);
       return;
     }
     setErrors({});
@@ -294,7 +319,11 @@ export function ConnectionFormDialog({
             </CollapsibleTrigger>
             <CollapsibleContent className="flex flex-col gap-4 pt-3">
               <ConnectionSSLFieldset value={ssl} onChange={setSsl} />
-              <ConnectionSSHFieldset value={ssh} onChange={setSsh} />
+              <ConnectionSSHFieldset
+                value={ssh}
+                onChange={setSsh}
+                errors={errors}
+              />
             </CollapsibleContent>
           </Collapsible>
 

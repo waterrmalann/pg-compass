@@ -45,7 +45,7 @@ The GUI is split into 2 main sections:
 
 ### Connection Management
 
-Users can create and store multiple PostgreSQL connections. An URI (or individual fields), a label, and an optional color can be saved for each connection. A connection can be favourited for quick access.
+Users can create and store multiple PostgreSQL connections. An URI (or individual fields), a label, and an optional color can be saved for each connection. A connection can be favourited for quick access. A connection can go through an SSH tunnel (password or private key); the first connection asks the user to trust the SSH host's fingerprint. See `docs/decisions/SSH_TUNNEL_ADR.md`.
 
 **Connections Listing:**
 Connections are available in the sidebar. A "Connect" button is visible on hover, which can be clicked to establish a connection. This connection can now be expanded (it works like an accordion) to show the database schemas. The schemas can be expanded to show the tables which is as far as the sidebar goes.
@@ -64,7 +64,7 @@ Clicking on a schema opens a new tab in the main area with the table listing. Cl
 
 The table viewer consists of multiple tabs: Data, Structure, Indexes, Constraints, and Query. 
 
-1. **Data:** Shows all the rows in the table with pagination (upto 100 rows per page, can be selected from 25, 50, 75, 100). There is an alternate view where the documents are shown in a card view (which better represents JSONB columns as its natural). Rows can be narrowed with **Filter** (`status = 'active' AND score > 10`), **Project** (`id, name AS label`, or `-notes` to drop a column), **Sort** (`created_at DESC` or `created_at -1`), **Skip** and **Limit**. They use a restricted query language, not raw SQL, that the main process checks against the table's columns and runs with parameters. JSON and JSONB columns can be queried by path (`payload.status = 'active'`, `payload.items.0.sku`), with `CONTAINS` and `HAS`, and their keys are suggested as you type. Enum labels are suggested after a comparison and inside `IN (…)`. Projected rows are read-only. Export uses the whole active query and can show its SQL; delete uses only the filter.
+1. **Data:** Shows all the rows in the table with pagination (upto 100 rows per page, can be selected from 25, 50, 75, 100). There is an alternate view where the documents are shown in a card view (which better represents JSONB columns as its natural). Rows can be narrowed with **Filter** (`status = 'active' AND score > 10`), **Project** (`id, name AS label`, or `-notes` to drop a column), **Sort** (`created_at DESC` or `created_at -1`), **Skip** and **Limit**. They use a restricted query language, not raw SQL, that the main process checks against the table's columns and runs with parameters. JSON and JSONB columns can be queried by path (`payload.status = 'active'`, `payload.items.0.sku`), with `CONTAINS` and `HAS`, and their keys are suggested as you type. Enum labels are suggested after a comparison and inside `IN (…)`. Projected rows are read-only. Export uses the whole active query and can show its SQL; delete uses only the filter. Rows of a table without a primary key can be edited too: they are found by their physical location and content, so an edit to a row that changed since it was loaded asks for a refresh instead of guessing (see `docs/decisions/CTID_ROW_IDENTITY_ADR.md`). Views stay read-only.
 2. **Structure:** Shows the table structure with column names, data types, and other metadata.
 3. **Indexes:** Shows the indexes on the table with their definitions. It's type and size is also shown. Usage statistics is also shown if available.
 4. **Constraints:** Shows the constraints on the table with their definitions.
@@ -72,13 +72,15 @@ The table viewer consists of multiple tabs: Data, Structure, Indexes, Constraint
 
 The data view (and the query's data view) supports exporting the data as CSV or JSON.
 
+Data tab and Query tab reads stop after the Query timeout in Settings → General (30 s by default, 0 for no limit). Query tab queries can also be cancelled.
+
 ### Users & Roles
 
 A Users view lets superusers manage roles for the active connection: create, alter, clone, rename and drop roles, manage memberships, set per-database access (no access, read only, read + write), inspect effective permissions, enable or disable triggers, and review a local audit log. Every mutation is refused in Read-only mode. Non-superusers only see their own role. See `docs/decisions/USERS_RBAC_ADR.md`.
 
 ### Backup & Restore
 
-The Database Manager can back up a database to a local dump and restore a dump into a database, using `pg_dump`/`pg_restore` from the user's `PATH`. It is optional; the rest of the app needs no client tools. See `docs/decisions/BACKUP_RESTORE_ADR.md`.
+The Database Manager can back up a database to a local dump and restore a dump into a database, using a local `pg_dump`/`pg_restore`, found like the shell's `psql` (beside the configured psql, on `PATH`, or in the usual install folders). It is optional; the rest of the app needs no client tools. See `docs/decisions/BACKUP_RESTORE_ADR.md`.
 
 ### Database Shell
 

@@ -18,10 +18,10 @@ import { destroyPool, withDedicatedClient, withPoolClient } from "./pg-utils";
 import {
   validateConnectionId,
   validateConnectionInput,
-  validateOpenDialogOptions,
   validateSchemaDiagramParams,
   validateSchemaTreeOptions,
-} from "./ipc-validation";
+} from "./ipc-validation/connections";
+import { validateOpenDialogOptions } from "./ipc-validation/dialogs";
 import { registerIpcHandler } from "./ipc-security";
 import { getSchemaDiagram } from "./schema-diagram";
 
@@ -258,8 +258,10 @@ export function registerConnectionHandlers(): void {
       try {
         const id = validateConnectionId(rawId);
         const input = validateConnectionInput(rawInput);
-        await destroyPool(id);
+        // Save first: a request that lands while the old pool and tunnel
+        // close must rebuild them from the new settings.
         const connection = updateConnection(id, input);
+        await destroyPool(id);
         if (!connection)
           return { success: false, error: "Connection not found." };
         return { success: true, data: connection };

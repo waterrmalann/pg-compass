@@ -66,6 +66,7 @@ export function CardDataView({
         {rows.map((row, rowIndex) => {
           const rowKey = `card-${String(rowIndex)}`;
           const pkValues = pkValuesFor(row, editContext.primaryKey);
+          const rowLocation = editContext.rowLocations?.[rowIndex] ?? null;
           return (
             <div
               key={rowKey}
@@ -91,11 +92,12 @@ export function CardDataView({
                     row={row}
                     readOnly={editContext.readOnly}
                     primaryKey={editContext.primaryKey}
+                    rowLocation={rowLocation}
                     schema={editContext.schema}
                     table={editContext.table}
                     connectionId={editContext.connectionId}
-                    onRowUpdated={(updated) =>
-                      editContext.onRowUpdated(rowIndex, updated)
+                    onRowUpdated={(updated, location) =>
+                      editContext.onRowUpdated(rowIndex, updated, location)
                     }
                   />
                 </div>
@@ -145,6 +147,7 @@ export function CardDataView({
                           readOnly={editContext.readOnly}
                           primaryKey={editContext.primaryKey}
                           pkValues={pkValues}
+                          rowLocation={rowLocation}
                           schema={editContext.schema}
                           table={editContext.table}
                           connectionId={editContext.connectionId}
@@ -153,8 +156,12 @@ export function CardDataView({
                             col,
                             row[col.name],
                           )}
-                          onRowUpdated={(updated) =>
-                            editContext.onRowUpdated(rowIndex, updated)
+                          onRowUpdated={(updated, location) =>
+                            editContext.onRowUpdated(
+                              rowIndex,
+                              updated,
+                              location,
+                            )
                           }
                         />
                       </div>

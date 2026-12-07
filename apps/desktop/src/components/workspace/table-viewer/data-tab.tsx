@@ -48,7 +48,11 @@ import type {
   QueryDslError,
   QueryDslField,
 } from "@/shared/query-dsl/types";
-import type { ColumnInfo } from "@/shared/types/table-data";
+import type {
+  ColumnInfo,
+  RowLocation,
+  RowLocationChange,
+} from "@/shared/types/table-data";
 import type { RelationSessionState } from "@/shared/types/workspace";
 
 type ViewMode = "table" | "card";
@@ -59,8 +63,26 @@ export interface EditContext {
   table: string;
   readOnly: boolean;
   primaryKey: string[] | null;
-  onRowUpdated: (rowIndex: number, row: Record<string, unknown>) => void;
+  /**
+   * Row locations for a table without a primary key (see
+   * `TableRowsResult.rowLocations`), aligned with the rows; otherwise `null`.
+   */
+  rowLocations: RowLocation[] | null;
+  /** `location` is set when the write found the row by its location. */
+  onRowUpdated: (
+    rowIndex: number,
+    row: Record<string, unknown>,
+    location?: RowLocationChange,
+  ) => void;
 }
+
+/** A page of rows and, for a table without a primary key, their locations. */
+interface LoadedRows {
+  rows: Record<string, unknown>[];
+  rowLocations: RowLocation[] | null;
+}
+
+const NO_ROWS: LoadedRows = { rows: [], rowLocations: null };
 
 function DataViewContent({
   viewMode,
@@ -172,7 +194,10 @@ export function DataTab({
   const { settings } = useSettings();
   const runLatestRequest = useLatestRequest();
   const [columns, setColumns] = useState<ColumnInfo[]>([]);
-  const [rows, setRows] = useState<Record<string, unknown>[]>([]);
+  // Rows and their locations always change together, so an edit can never pair
+  // a row with another row's location.
+  const [loadedRows, setLoadedRows] = useState<LoadedRows>(NO_ROWS);
+  const rows = loadedRows.rows;
   const [primaryKey, setPrimaryKey] = useState<string[] | null>(null);
   const [totalCount, setTotalCount] = useState(0);
   const [page, setPage] = useState(1);
@@ -228,7 +253,7 @@ export function DataTab({
       const failWith = (msg: string): LoadOutcome => {
         setError(msg);
         if (!background) {
-          setRows([]);
+          setLoadedRows(NO_ROWS);
           setTotalCount(0);
         }
         setLoading(false);
@@ -252,7 +277,10 @@ export function DataTab({
       }
       setError(null);
       setColumns(result.data.columns);
-      setRows(result.data.rows);
+      setLoadedRows({
+        rows: result.data.rows,
+        rowLocations: result.data.rowLocations ?? null,
+      });
       setPrimaryKey(result.data.primaryKey);
       setTotalCount(result.data.totalCount);
       setLastRefreshedAt(new Date());
@@ -395,19 +423,38 @@ export function DataTab({
   }
 
   const handleRowUpdated = useCallback(
-    (rowIndex: number, row: Record<string, unknown>) => {
-      setRows((prev) => {
-        const current = prev[rowIndex];
+    (
+      rowIndex: number,
+      row: Record<string, unknown>,
+      location?: RowLocationChange,
+    ) => {
+      setLoadedRows((prev) => {
+        const current = prev.rows[rowIndex];
         if (!current) return prev;
+        const nextRows = prev.rows.slice();
+        nextRows[rowIndex] = row;
+
         // An Undo can land after the page changed: never overwrite a
         // different row that now sits at this index.
+        if (location) {
+          // The row found by location is the one still holding the
+          // location the write used; it now lives where the write returned.
+          const held = prev.rowLocations?.[rowIndex];
+          const stillHeld =
+            held !== undefined &&
+            held.ctid === location.from.ctid &&
+            held.rowHash === location.from.rowHash;
+          if (!prev.rowLocations || !stillHeld) return prev;
+          const nextLocations = prev.rowLocations.slice();
+          nextLocations[rowIndex] = location.to;
+          return { rows: nextRows, rowLocations: nextLocations };
+        }
+
         const samePrimaryKey = (primaryKey ?? []).every(
           (col) => JSON.stringify(current[col]) === JSON.stringify(row[col]),
         );
         if (!samePrimaryKey) return prev;
-        const next = prev.slice();
-        next[rowIndex] = row;
-        return next;
+        return { rows: nextRows, rowLocations: prev.rowLocations };
       });
     },
     [primaryKey],
@@ -420,6 +467,7 @@ export function DataTab({
       table,
       readOnly: settings.general.readOnlyMode || !isTable,
       primaryKey,
+      rowLocations: loadedRows.rowLocations,
       onRowUpdated: handleRowUpdated,
     }),
     [
@@ -429,6 +477,7 @@ export function DataTab({
       settings.general.readOnlyMode,
       isTable,
       primaryKey,
+      loadedRows.rowLocations,
       handleRowUpdated,
     ],
   );

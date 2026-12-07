@@ -3,8 +3,8 @@
  * plain, read-only display. The decision point is intentionally explicit and
  * centralised so there is a single place to audit the read-only-mode gate.
  *
- * When the cell is not editable (read-only mode on, no primary key, or the
- * type has no editor) we render the display renderer's output with no
+ * When the cell is not editable (read-only mode on, or no row identity: no
+ * primary key and no row location) we render the display renderer's output with no
  * wrapping interaction handlers at all — no `onDoubleClick`, no
  * `data-editable` attribute, no button role. A DOM snapshot in that state is
  * indistinguishable from the pre-edit implementation.
@@ -37,7 +37,11 @@ import { Button } from "@/components/ui/button";
 import { fieldClassName, Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import type { ColumnInfo } from "@/shared/types/table-data";
+import type {
+  ColumnInfo,
+  RowLocation,
+  RowLocationChange,
+} from "@/shared/types/table-data";
 import {
   DateTimeEditor,
   isDateTimeType,
@@ -58,13 +62,24 @@ export interface EditableCellProps {
   primaryKey: string[] | null;
   /** PK values for this row, in the same order as `primaryKey`. */
   pkValues: unknown[];
+  /**
+   * The row's location, for a table without a primary key
+   * (`TableRowsResult.rowLocations`). Ignored when `primaryKey` is set.
+   */
+  rowLocation?: RowLocation | null;
   schema: string;
   table: string;
   connectionId: string;
   /** `cell` uses the compact display renderer; `card` uses the expanded one. */
   variant: "cell" | "card";
-  /** Called with the new row (from RETURNING *) after a successful update. */
-  onRowUpdated?: (row: Record<string, unknown>) => void;
+  /**
+   * Called with the new row (from RETURNING *) after a successful update.
+   * `location` is set when the row was found by its location.
+   */
+  onRowUpdated?: (
+    row: Record<string, unknown>,
+    location?: RowLocationChange,
+  ) => void;
   /**
    * Optional replacement for the default type-registry display. Used by the
    * card view to render structured JSON through `JsonTree` while keeping the
@@ -104,11 +119,15 @@ const MULTILINE_TYPES = new Set([
 export function EditableCell(props: Readonly<EditableCellProps>) {
   const [isEditing, setIsEditing] = useState(false);
 
-  const editable =
-    !props.readOnly &&
-    props.primaryKey !== null &&
-    props.primaryKey.length > 0 &&
-    !props.primaryKey.includes(props.col.name);
+  const primaryKey = props.primaryKey ?? [];
+  const hasPrimaryKey = primaryKey.length > 0;
+  const rowLocation = hasPrimaryKey ? null : (props.rowLocation ?? null);
+  // Primary-key cells stay locked; a row found by location has no key
+  // columns to lock.
+  const hasRowIdentity = hasPrimaryKey
+    ? !primaryKey.includes(props.col.name)
+    : rowLocation !== null;
+  const editable = !props.readOnly && hasRowIdentity;
 
   const display =
     props.displayOverride ??
@@ -132,7 +151,8 @@ export function EditableCell(props: Readonly<EditableCellProps>) {
       {isEditing ? (
         <EditDialog
           {...props}
-          primaryKey={props.primaryKey as string[]}
+          primaryKey={primaryKey}
+          rowLocation={rowLocation}
           onClose={() => setIsEditing(false)}
         />
       ) : null}
@@ -146,10 +166,21 @@ export function EditableCell(props: Readonly<EditableCellProps>) {
 
 interface EditDialogProps extends Omit<
   EditableCellProps,
-  "readOnly" | "primaryKey"
+  "readOnly" | "primaryKey" | "rowLocation"
 > {
   primaryKey: string[];
+  /** Set only when the row has no primary key. */
+  rowLocation: RowLocation | null;
   onClose: () => void;
+}
+
+/** The before/after locations of a write that found its row by location. */
+function locationChange(
+  from: RowLocation | null,
+  to: RowLocation | null | undefined,
+): RowLocationChange | undefined {
+  if (from === null || to === null || to === undefined) return undefined;
+  return { from, to };
 }
 
 function makeEnumEditor(labels: string[], pgCast: string): TypeEditor {
@@ -214,13 +245,23 @@ function EditDialog(props: Readonly<EditDialogProps>) {
     [initialInput],
   );
 
-  function writeCell(result: EditResult, setNull: boolean) {
+  /**
+   * `location` is where a row without a primary key was last seen: its
+   * location when the editor opened, or the one a save returned (an Undo
+   * targets that). `null` for a row found by primary key.
+   */
+  function writeCell(
+    result: EditResult,
+    setNull: boolean,
+    location: RowLocation | null,
+  ) {
     return globalThis.window.tableDataApi.updateCell({
       connectionId: props.connectionId,
       schema: props.schema,
       table: props.table,
       pkColumns: props.primaryKey,
       pkValues: props.pkValues,
+      ...(location === null ? {} : { rowLocation: location }),
       column: props.col.name,
       pgCast: result.pgCast,
       newValue: result.value,
@@ -233,38 +274,48 @@ function EditDialog(props: Readonly<EditDialogProps>) {
    * same editor as a save so the cast matches. Undo overwrites any change
    * made to this cell since.
    */
-  async function restorePreviousValue(): Promise<UndoOutcome> {
+  async function restorePreviousValue(
+    location: RowLocation | null,
+  ): Promise<UndoOutcome> {
     const previousIsNull = props.value === null || props.value === undefined;
     const previous = editor.validate(initialInput);
     let response;
     if (previousIsNull) {
       // As in handleSetNull: the cast is ignored for a NULL write.
       const pgCast = previous.ok ? previous.result.pgCast : props.col.dataType;
-      response = await writeCell({ value: null, pgCast }, true);
+      response = await writeCell({ value: null, pgCast }, true, location);
     } else {
       if (!previous.ok) return { ok: false, error: previous.error };
-      response = await writeCell(previous.result, false);
+      response = await writeCell(previous.result, false, location);
     }
     if (!response.success || !response.data) {
       return { ok: false, error: response.error ?? "Unknown error" };
     }
-    props.onRowUpdated?.(response.data.row);
+    props.onRowUpdated?.(
+      response.data.row,
+      locationChange(location, response.data.rowLocation),
+    );
     return { ok: true };
   }
 
   async function persist(result: EditResult, setNull: boolean): Promise<void> {
     setSaving(true);
     try {
-      const response = await writeCell(result, setNull);
+      const openedLocation = props.rowLocation;
+      const response = await writeCell(result, setNull, openedLocation);
       if (!response.success || !response.data) {
         const message = response.error ?? "Unknown error";
         setError(message);
         toast.error("Update failed", { description: message });
         return;
       }
-      props.onRowUpdated?.(response.data.row);
+      const savedLocation = response.data.rowLocation ?? null;
+      props.onRowUpdated?.(
+        response.data.row,
+        locationChange(openedLocation, response.data.rowLocation),
+      );
       toastSuccessWithUndo("Row updated", {
-        undo: restorePreviousValue,
+        undo: () => restorePreviousValue(savedLocation),
         undoneMessage: "Restored the previous value",
       });
       props.onClose();

@@ -2,16 +2,20 @@
  * Hover affordance that opens the row editor.
  *
  * The gating contract mirrors `EditableCell`: when read-only mode is on or
- * the relation has no primary key, this component returns `null` outright —
- * no wrapping element, no hidden placeholder, no event handlers.  Callers
- * can render it unconditionally and trust that nothing reaches the DOM in
- * the gated states.
+ * the row has no identity (no primary key and no row location), this
+ * component returns `null` outright — no wrapping element, no hidden
+ * placeholder, no event handlers. Callers can render it unconditionally and
+ * trust that nothing reaches the DOM in the gated states.
  */
 
 import { useState } from "react";
 import { Pencil } from "lucide-react";
 import { RowEditDialog } from "@/components/workspace/table-viewer/row-edit-dialog";
-import type { ColumnInfo } from "@/shared/types/table-data";
+import type {
+  ColumnInfo,
+  RowLocation,
+  RowLocationChange,
+} from "@/shared/types/table-data";
 
 export interface RowEditButtonProps {
   columns: ColumnInfo[];
@@ -20,11 +24,19 @@ export interface RowEditButtonProps {
   readOnly: boolean;
   /** `null` (or empty) when the source relation has no PK. */
   primaryKey: string[] | null;
+  /**
+   * The row's location, for a table without a primary key
+   * (`TableRowsResult.rowLocations`). Ignored when `primaryKey` is set.
+   */
+  rowLocation?: RowLocation | null;
   schema: string;
   table: string;
   connectionId: string;
   /** Called with the post-update row (from RETURNING *). */
-  onRowUpdated: (row: Record<string, unknown>) => void;
+  onRowUpdated: (
+    row: Record<string, unknown>,
+    location?: RowLocationChange,
+  ) => void;
   /** Optional className for the wrapping span (positioning, sizing). */
   className?: string;
 }
@@ -32,12 +44,13 @@ export interface RowEditButtonProps {
 export function RowEditButton(props: Readonly<RowEditButtonProps>) {
   const [open, setOpen] = useState(false);
 
-  const editable =
-    !props.readOnly && props.primaryKey !== null && props.primaryKey.length > 0;
+  const pk = props.primaryKey ?? [];
+  const hasPrimaryKey = pk.length > 0;
+  const rowLocation = hasPrimaryKey ? null : (props.rowLocation ?? null);
+  const editable = !props.readOnly && (hasPrimaryKey || rowLocation !== null);
 
   if (!editable) return null;
 
-  const pk = props.primaryKey as string[];
   const pkValues = pk.map((col) => props.row[col]);
 
   return (
@@ -60,6 +73,7 @@ export function RowEditButton(props: Readonly<RowEditButtonProps>) {
           row={props.row}
           primaryKey={pk}
           pkValues={pkValues}
+          rowLocation={rowLocation}
           schema={props.schema}
           table={props.table}
           connectionId={props.connectionId}

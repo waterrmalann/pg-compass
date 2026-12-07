@@ -10,7 +10,7 @@ PostgreSQL models users and groups as one concept (`pg_roles`). A role with `rol
 
 Add a **Users** workspace view backed by a `rolesApi` preload bridge (channels prefixed `roles:*`) that operates on the active connection.
 
-- **Enforcement lives in the main process.** Every mutation is validated in `ipc-validation.ts`, re-checks `pg_roles.rolsuper` on the live connection, and is refused while Read-only mode is on. Multi-statement mutations (create, alter, clone) run in a single transaction.
+- **Enforcement lives in the main process.** Every mutation is validated in `ipc-validation/roles.ts`, re-checks `pg_roles.rolsuper` on the live connection, and is refused while Read-only mode is on. Multi-statement mutations (create, alter, clone) run in a single transaction.
 - **Passwords never appear as plaintext SQL.** The main process computes a SCRAM-SHA-256 verifier and sends that as the `PASSWORD` literal, so servers that log DDL do not record the secret.
 - **Identifiers are quoted, not restricted.** Any non-empty name up to 63 bytes without NUL is accepted and always passed through `quoteIdent`.
 - **One snapshot round trip.** `roles:get-snapshot` returns the current user, visible roles, memberships and the selected role's per-database access. Non-superusers only receive their own role, memberships and privileges.
@@ -37,5 +37,6 @@ Accepted. Revised 2026-09-27 after the initial contribution was audited (read-on
 - Access levels cover schemas that exist when they are applied; schemas created later need the level re-applied. Default privileges for future tables only cover tables created by the connected role, not by other roles such as migration users.
 - `pg_roles` is readable by every login, so snapshot filtering for non-superusers is a UX boundary, not a secrecy guarantee.
 - A database the app cannot reach is shown as no access rather than failing the snapshot.
+- Database sizes are catalog estimates (`relpages` × block size, read over the same per-database connection as the access levels), not `pg_database_size()`, which stats every file and took over a minute per snapshot on a server with 26 databases. Like the schema tree's sizes (`SCHEMA_TREE_STATS_ADR.md`), they lag until VACUUM/ANALYZE, and a database that is not evaluated for the selected role shows no size.
 - "Has password" is only known for superusers (`pg_authid`); others see "unknown".
 - Trigger enable/disable shares its SQL with the table viewer's Triggers tab.

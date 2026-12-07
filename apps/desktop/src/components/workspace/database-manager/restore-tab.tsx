@@ -99,17 +99,21 @@ export function RestoreTab({
     onConsumePrefill();
     // The path may belong to a backup created after this list was loaded.
     void refreshBackups();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefillPath]);
+    // Consuming clears prefillPath, so a new onConsumePrefill identity on a
+    // later render does not run this again.
+  }, [prefillPath, onConsumePrefill, refreshBackups]);
 
   const targetConnection = connections.find(
     (connection) => connection.id === targetConnectionId,
   );
 
+  // Keep the chosen database while it still exists, else pick the first one.
   useEffect(() => {
-    if (targetDatabase && targetDatabases.includes(targetDatabase)) return;
-    setTargetDatabase(targetDatabases[0] ?? "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setTargetDatabase((current) =>
+      current && targetDatabases.includes(current)
+        ? current
+        : (targetDatabases[0] ?? ""),
+    );
   }, [targetDatabases]);
 
   const isTargetProd =
@@ -127,12 +131,18 @@ export function RestoreTab({
     setProdConfirmOpen(true);
   }, [isTargetProd, targetKey, confirmedProdKey]);
 
+  // The typed confirmation belongs to one target, so it resets only when the
+  // target changes (not when the same target is relabelled).
   useEffect(() => {
     setConfirmText("");
+  }, [targetKey]);
+
+  // Back up production-like targets by default, including a target that
+  // becomes production-like after its connection is relabelled.
+  useEffect(() => {
     if (!targetDatabase) return;
     setBackupTarget(isTargetProd);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targetConnectionId, targetDatabase]);
+  }, [targetKey, targetDatabase, isTargetProd]);
 
   const selectedBackupListed = backups.some(
     (backup) => backup.path === selectedBackupPath,

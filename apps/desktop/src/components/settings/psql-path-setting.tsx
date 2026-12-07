@@ -63,8 +63,9 @@ export function PsqlPathSetting() {
           psql path
         </label>
         <p className="max-w-[52ch] text-xs leading-5 text-muted-foreground">
-          The psql the shell starts. Leave blank to search your PATH and the
-          usual install folders.
+          The psql the shell starts. Backup and restore look for pg_dump and
+          pg_restore in its folder first. Leave blank to search your PATH and
+          the usual install folders.
         </p>
       </div>
       <div className="flex items-center gap-2">

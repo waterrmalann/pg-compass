@@ -22,5 +22,5 @@ Accepted.
 
 - Query IDs must be unique per in-flight renderer request.
 - Cancellation opens a short-lived connection so a saturated pool cannot block it.
-- PostgreSQL reports cancellation as SQLSTATE `57014`, which the main process normalizes to a user-facing cancellation result.
+- PostgreSQL reports cancellation as SQLSTATE `57014`, which the main process normalizes to a user-facing cancellation result. A statement timeout shares that code, so it is reported as a timeout only when the user did not request a cancel.
 - The renderer retains the last successful result and remains ready for another query.

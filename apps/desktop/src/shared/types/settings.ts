@@ -10,6 +10,11 @@ export interface GeneralSettings {
   psqlPath: string;
   enableDevTools: boolean;
   hideInternalSchemas: boolean;
+  /**
+   * Statement timeout, in seconds, for Data tab and Query tab reads; 0 means
+   * no app-imposed limit.
+   */
+  queryTimeoutSeconds: number;
 }
 
 export interface AppearanceSettings {
@@ -21,6 +26,9 @@ export interface AppearanceSettings {
 export interface PrivacySettings {
   automaticUpdates: boolean;
 }
+
+/** Upper bound for the query timeout setting (one day). */
+export const MAX_QUERY_TIMEOUT_SECONDS = 86_400;
 
 export interface AppSettings {
   general: GeneralSettings;
@@ -41,6 +49,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     psqlPath: "",
     enableDevTools: true,
     hideInternalSchemas: true,
+    queryTimeoutSeconds: 30,
   },
   appearance: {
     theme: "dark",

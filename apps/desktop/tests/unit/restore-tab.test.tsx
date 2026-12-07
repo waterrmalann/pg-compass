@@ -254,6 +254,28 @@ describe("RestoreTab", () => {
     ).toBeDisabled();
   });
 
+  it("keeps the typed name but defaults to a backup when a target becomes production", async () => {
+    const { view } = renderRestoreTab();
+    const user = await chooseTarget("Local dev");
+    const backupFirst = screen.getByLabelText(
+      "Back up target before restoring",
+    );
+    expect(backupFirst).not.toBeChecked();
+    await user.type(screen.getByLabelText(/to confirm/), "app");
+
+    devConnection.label = "Billing prod (renamed)";
+    view.rerender(
+      <RestoreTab
+        prefillPath={null}
+        onConsumePrefill={vi.fn()}
+        backupsRevision={0}
+      />,
+    );
+
+    await waitFor(() => expect(backupFirst).toBeChecked());
+    expect(screen.getByLabelText(/to confirm/)).toHaveValue("app");
+  });
+
   it("does not claim production confirmation for other targets", async () => {
     vi.mocked(window.backupApi.listBackups).mockResolvedValue({
       success: true,

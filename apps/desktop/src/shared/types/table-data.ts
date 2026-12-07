@@ -76,6 +76,38 @@ export interface ColumnInfo {
   foreignKey?: ForeignKeyRef;
 }
 
+/**
+ * A physical row location as `ctid::text` prints it: `(block,offset)`, e.g.
+ * `(0,1)`. Block numbers fit in 32 bits and offsets in 16.
+ */
+export const CTID_PATTERN = /^\(\d{1,10},\d{1,5}\)$/;
+
+/** A SHA-256 digest in lowercase hex, as `RowLocation.rowHash` holds it. */
+export const ROW_HASH_PATTERN = /^[0-9a-f]{64}$/;
+
+/**
+ * Identifies a row of a table without a primary key: where it was, and what
+ * it held. A location alone is not enough — after VACUUM FULL, or once a
+ * deleted row's slot is reused, it can hold a different row — so a write
+ * only lands when the row at `ctid` still has the content that was read.
+ */
+export interface RowLocation {
+  /** Physical location, e.g. `(0,1)`. */
+  ctid: string;
+  /** SHA-256 (hex) of the row's text form when it was read. */
+  rowHash: string;
+}
+
+/**
+ * A row's location before and after a write that found it by location. An
+ * UPDATE writes a new row version, so the row moves. Lets the Data tab
+ * replace the row only if it still holds the location the write used.
+ */
+export interface RowLocationChange {
+  from: RowLocation;
+  to: RowLocation;
+}
+
 /** Paginated row result shared by data tab and query tab. */
 export interface TableRowsResult {
   columns: ColumnInfo[];
@@ -85,9 +117,18 @@ export interface TableRowsResult {
    * Primary-key column names for the source relation, in declaration order.
    * `null` when the relation has no primary key (e.g. a view, or a table
    * without PRIMARY KEY), or when the result is not from a single table
-   * (e.g. an ad-hoc query). Cells are only editable when this is non-null.
+   * (e.g. an ad-hoc query). Cells are editable when this is non-null, or
+   * when `rowLocations` is present.
    */
   primaryKey: string[] | null;
+  /**
+   * One location per entry in `rows`, in the same order. Present only for
+   * an ordinary table that has no primary key and no inheritance children,
+   * and only when no projection is active; writes then find the row by its
+   * location. Kept out of `rows` and `columns` so it is never displayed,
+   * copied or exported.
+   */
+  rowLocations?: RowLocation[];
 }
 
 /** Column structure for the Structure tab. */
@@ -285,10 +326,18 @@ export interface UpdateCellParams {
   connectionId: string;
   schema: string;
   table: string;
-  /** Primary-key column names, matching `TableRowsResult.primaryKey`. */
+  /**
+   * Primary-key column names, matching `TableRowsResult.primaryKey`. Empty
+   * when `rowLocation` identifies the row instead.
+   */
   pkColumns: string[];
   /** Primary-key values in the same order as `pkColumns`. */
   pkValues: unknown[];
+  /**
+   * The row's location from `TableRowsResult.rowLocations`, for a table
+   * without a primary key. Set only when `pkColumns` is empty.
+   */
+  rowLocation?: RowLocation;
   /** The column to update. */
   column: string;
   /**
@@ -307,6 +356,12 @@ export interface UpdateCellParams {
 export interface UpdateCellResult {
   /** Full row after the update, re-typed through `buildTypeMap`. */
   row: Record<string, unknown>;
+  /**
+   * The row's new location. Set only when the update found the row by
+   * `rowLocation`: an UPDATE writes a new row version, so the old location
+   * no longer finds the row.
+   */
+  rowLocation?: RowLocation;
 }
 
 /**
@@ -333,6 +388,8 @@ export interface UpdateRowParams {
   table: string;
   pkColumns: string[];
   pkValues: unknown[];
+  /** See `UpdateCellParams.rowLocation`. */
+  rowLocation?: RowLocation;
   /** Length must be ≥ 1; duplicates by `column` are rejected. */
   changes: UpdateRowFieldChange[];
 }
@@ -341,6 +398,8 @@ export interface UpdateRowParams {
 export interface UpdateRowResult {
   /** Full row after the update, re-typed through `buildTypeMap`. */
   row: Record<string, unknown>;
+  /** See `UpdateCellResult.rowLocation`. */
+  rowLocation?: RowLocation;
 }
 
 /**

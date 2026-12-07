@@ -40,8 +40,8 @@ const config: ForgeConfig = {
       // Only keep runtime deps
       pkg.dependencies = {
         pg: pkg.dependencies?.pg,
-        "electron-store": pkg.dependencies?.["electron-store"],
         "node-pty": pkg.dependencies?.["node-pty"],
+        ssh2: pkg.dependencies?.ssh2,
       };
 
       await fs.writeFile(pkgPath, JSON.stringify(pkg, null, 2));

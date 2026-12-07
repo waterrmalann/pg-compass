@@ -223,7 +223,11 @@ describe("EditableCell edit dialog", () => {
       newValue: 9,
       setNull: false,
     });
-    expect(onRowUpdated).toHaveBeenCalledWith({ id: 1, display_name: "Saved" });
+    // No location change: the row was found by its primary key.
+    expect(onRowUpdated).toHaveBeenCalledWith(
+      { id: 1, display_name: "Saved" },
+      undefined,
+    );
   });
 
   it("Undo writes back the value the cell had before the save", async () => {

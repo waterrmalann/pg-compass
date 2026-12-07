@@ -23,11 +23,15 @@ Limit PG-Compass strictly to read operations, with all write and delete capabili
 
 We do not need to implement the actual read-only mode for now. We will tackle this at a later stage, we just expose the toggle for the user to enable or disable read-only mode. By default, this will be turned off.
 
+> **Status:** Shipped. Read-only mode is enforced in the UI and in the main process for every write (see `INLINE_WRITE_TASK.md`, `ROW_EDIT_TASK.md`, `DELETE_DATA.md`, `INSERT_DATA.md`), and also blocks role changes, restores, and shell writes.
+
 **Enable shell access:**
 
 Allow users to open a terminal directly connected to their PostgreSQL database for advanced operations.
 
 We do not need to implement the actual shell access for now. We will tackle this at a later stage, we just expose the toggle for the user to enable or disable shell access. By default, this will be turned off.
+
+> **Status:** Shipped as the embedded `psql` shell. See `DB_SHELL_TASK.md` and `DB_SHELL_ADR.md`.
 
 **Enable DevTools:**
 
@@ -56,6 +60,8 @@ We already have a theme system which forces dark mode. With this toggle, we make
 Allow PG-Compass to automatically check for and install updates.
 
 We do not need to implement the update mechanism for now. We will tackle this at a later stage, we just expose the toggle for the user to enable or disable automatic updates. By default, this will be turned on.
+
+> **Status:** Shipped. Updates come from GitHub releases. See `AUTO_UPDATE_ADR.md`.
 
 ## Implementation Progress (2026-03-09)
 

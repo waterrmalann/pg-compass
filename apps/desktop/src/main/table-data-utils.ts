@@ -1,4 +1,5 @@
-import type { PoolClient } from "pg";
+import type { FieldDef, PoolClient } from "pg";
+import type { RowLocation } from "../shared/types/table-data";
 import { quoteIdent } from "./pg-utils";
 
 /**
@@ -113,4 +114,57 @@ export async function buildEnumTypeMap(
     map.set(oid, { labels: [row.enumlabel], pgCast });
   }
   return map;
+}
+
+/**
+ * SHA-256 (hex) of a row's text form. `relationSql` is the quoted
+ * `"schema"."table"`: a schema-qualified `.*` always means the whole row,
+ * never a column that happens to share the table's name.
+ */
+export function rowHashSql(relationSql: string): string {
+  return `encode(sha256(convert_to(ROW(${relationSql}.*)::text, 'UTF8')), 'hex')`;
+}
+
+/**
+ * Leading select-list (or RETURNING) items that read a row's location: its
+ * ctid and its content hash. Run the query with `rowMode: "array"` and pass
+ * the result to `splitRowLocations`; reading by position means the two
+ * values can never collide with a column's name.
+ */
+export function rowLocationSelectSql(relationSql: string): string {
+  return `ctid::text, ${rowHashSql(relationSql)}`;
+}
+
+const ROW_LOCATION_FIELD_COUNT = 2;
+
+export interface RowLocationSplit {
+  fields: FieldDef[];
+  rows: Record<string, unknown>[];
+  rowLocations: RowLocation[];
+}
+
+/**
+ * Splits the values read by `rowLocationSelectSql` off an array-mode result
+ * and builds the row objects from the remaining fields, so a location is
+ * never displayed, copied or exported as a column. `rowLocations[i]`
+ * belongs to `rows[i]`.
+ */
+export function splitRowLocations(result: {
+  fields: FieldDef[];
+  rows: unknown[][];
+}): RowLocationSplit {
+  const fields = result.fields.slice(ROW_LOCATION_FIELD_COUNT);
+  const rowLocations: RowLocation[] = [];
+  const rows = result.rows.map((values) => {
+    rowLocations.push({
+      ctid: String(values[0]),
+      rowHash: String(values[1]),
+    });
+    const row: Record<string, unknown> = {};
+    fields.forEach((field, index) => {
+      row[field.name] = values[index + ROW_LOCATION_FIELD_COUNT];
+    });
+    return row;
+  });
+  return { fields, rows, rowLocations };
 }

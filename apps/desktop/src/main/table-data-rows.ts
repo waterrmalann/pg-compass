@@ -1,4 +1,4 @@
-import type { PoolClient } from "pg";
+import type { FieldDef, PoolClient } from "pg";
 import { isJsonFamily } from "../shared/query-dsl/bind";
 import type { QueryColumnMetadata } from "../shared/query-dsl/types";
 import type {
@@ -6,6 +6,7 @@ import type {
   ExecuteQueryParams,
   GetJsonKeysParams,
   GetRowsParams,
+  RowLocation,
   TableMetaParams,
   TableRowsResult,
 } from "../shared/types/table-data";
@@ -15,7 +16,19 @@ import {
   withDedicatedClient,
   withPoolClient,
 } from "./pg-utils";
-import { buildEnumTypeMap, buildTypeMap } from "./table-data-utils";
+import {
+  buildEnumTypeMap,
+  buildTypeMap,
+  rowLocationSelectSql,
+  splitRowLocations,
+} from "./table-data-utils";
+import {
+  applyQueryTimeout,
+  isQueryCanceledError,
+  isStatementTimeoutError,
+  queryTimeoutError,
+  serverQueryTimeoutError,
+} from "./query-timeout";
 import { resolveForeignKeys } from "./table-data-fk";
 import { buildJsonKeysQuery, pageWindow } from "./query-dsl/compile";
 import { bindAndCompile, parseDataQueryOrThrow } from "./query-dsl/prepare";
@@ -91,7 +104,9 @@ export async function getRows(params: GetRowsParams): Promise<TableRowsResult> {
     // the same snapshot, and the ACCESS SHARE lock taken before binding
     // keeps a concurrent ALTER TABLE out until the page is read.
     await client.query("BEGIN READ ONLY");
+    let timeoutSeconds = 0;
     try {
+      timeoutSeconds = await applyQueryTimeout(client);
       const { metadata, compiled } = await bindAndCompile(
         client,
         params.schema,
@@ -139,16 +154,43 @@ export async function getRows(params: GetRowsParams): Promise<TableRowsResult> {
 
       const limitPlaceholder = `$${compiled.values.length + 1}`;
       const offsetPlaceholder = `$${compiled.values.length + 2}`;
-      const dataResult = await client.query(
-        `SELECT ${compiled.selectListSql} FROM ${qualifiedTable} ${whereFragment} ${orderByFragment} LIMIT ${limitPlaceholder} OFFSET ${offsetPlaceholder}`,
-        [...compiled.values, window.limit, window.offset],
-      );
+      const pageSql = `FROM ${qualifiedTable} ${whereFragment} ${orderByFragment} LIMIT ${limitPlaceholder} OFFSET ${offsetPlaceholder}`;
+      const pageValues = [...compiled.values, window.limit, window.offset];
+      // A table without a primary key is edited by row location: each row's
+      // ctid and content hash are read with the page and split off into
+      // `rowLocations`, so they never appear as data columns.
+      const readLocations = metadata.ctidIdentity && !compiled.hasProjection;
+      let dataResult: {
+        fields: FieldDef[];
+        rows: Record<string, unknown>[];
+        rowLocations: RowLocation[] | null;
+      };
+      if (readLocations) {
+        const located = await client.query<unknown[]>({
+          text: `SELECT ${rowLocationSelectSql(qualifiedTable)}, ${compiled.selectListSql} ${pageSql}`,
+          values: pageValues,
+          rowMode: "array",
+        });
+        dataResult = splitRowLocations(located);
+      } else {
+        const plain = await client.query<Record<string, unknown>>(
+          `SELECT ${compiled.selectListSql} ${pageSql}`,
+          pageValues,
+        );
+        dataResult = {
+          fields: plain.fields,
+          rows: plain.rows,
+          rowLocations: null,
+        };
+      }
 
       const nullability = compiled.hasProjection
         ? null
         : await resolveColumnNullability(client, params.schema, params.table);
 
-      await client.query("COMMIT");
+      // Nothing to keep: rolling back also undoes any session setting the
+      // read changed, so none leaks to the pooled client.
+      await client.query("ROLLBACK");
 
       const oids = dataResult.fields.map((f) => f.dataTypeID);
       const typeMap = await buildTypeMap(client, oids);
@@ -207,9 +249,18 @@ export async function getRows(params: GetRowsParams): Promise<TableRowsResult> {
         rows: dataResult.rows,
         totalCount,
         primaryKey: metadata.primaryKey,
+        ...(dataResult.rowLocations
+          ? { rowLocations: dataResult.rowLocations }
+          : {}),
       };
     } catch (err) {
       await client.query("ROLLBACK").catch(() => undefined);
+      if (timeoutSeconds > 0 && isQueryCanceledError(err)) {
+        throw queryTimeoutError(timeoutSeconds);
+      }
+      if (isStatementTimeoutError(err)) {
+        throw serverQueryTimeoutError();
+      }
       throw err;
     }
   });
@@ -340,7 +391,9 @@ export async function executeQuery(
 
       // Set the transaction to read-only for extra safety
       await client.query("BEGIN READ ONLY");
+      let timeoutSeconds = 0;
       try {
+        timeoutSeconds = await applyQueryTimeout(client);
         const offset = (params.page - 1) * params.pageSize;
         const trimmedSql = params.sql.replace(/;\s*$/, "");
         const { core, userLimit } = stripLimitOffset(trimmedSql);
@@ -362,7 +415,11 @@ export async function executeQuery(
           [params.pageSize, offset],
         );
 
-        await client.query("COMMIT");
+        // Never COMMIT user SQL: a set_config(..., false) in it would
+        // outlive the transaction and leak to later work on this pooled
+        // client. A rollback undoes it, and a read-only query has nothing
+        // else to keep.
+        await client.query("ROLLBACK");
 
         const oids = dataResult.fields.map((f) => f.dataTypeID);
         const typeMap = await buildTypeMap(client, oids);
@@ -386,7 +443,17 @@ export async function executeQuery(
         return { columns, rows: dataResult.rows, totalCount, primaryKey: null };
       } catch (err) {
         await client.query("ROLLBACK").catch(() => undefined);
-        if ((err as { code?: string }).code === "57014") {
+        if (isQueryCanceledError(err)) {
+          // A timeout and a cancel share SQLSTATE 57014; only a cancel the
+          // user asked for sets the active query's cancel state.
+          const userCancelled =
+            active.cancelRequested || active.cancelPromise !== null;
+          if (timeoutSeconds > 0 && !userCancelled) {
+            throw queryTimeoutError(timeoutSeconds);
+          }
+          if (!userCancelled && isStatementTimeoutError(err)) {
+            throw serverQueryTimeoutError();
+          }
           throw new Error("Query cancelled.");
         }
         throw err;

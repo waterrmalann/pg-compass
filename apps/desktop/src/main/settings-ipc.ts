@@ -1,7 +1,7 @@
 import { SettingsChannels } from "../shared/constants/ipc-channels";
 import type { AppSettings } from "../shared/types/settings";
 import { getSettings, updateSettings } from "./settings-store";
-import { validateSettingsPatch } from "./ipc-validation";
+import { validateSettingsPatch } from "./ipc-validation/settings";
 import { registerIpcHandler } from "./ipc-security";
 
 export function registerSettingsHandlers(

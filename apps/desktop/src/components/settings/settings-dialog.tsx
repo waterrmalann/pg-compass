@@ -25,6 +25,7 @@ import type {
 } from "@/shared/types/settings";
 import { KeyboardShortcutsDialog } from "@/components/help/keyboard-shortcuts-dialog";
 import { PsqlPathSetting } from "@/components/settings/psql-path-setting";
+import { QueryTimeoutSetting } from "@/components/settings/query-timeout-setting";
 
 type SettingsCategory = "general" | "appearance" | "privacy";
 
@@ -134,6 +135,8 @@ function GeneralSettingsPanel() {
           updateSettings({ general: { readOnlyMode: checked } })
         }
       />
+
+      <QueryTimeoutSetting />
 
       <SettingRow
         label="Keyboard shortcuts"

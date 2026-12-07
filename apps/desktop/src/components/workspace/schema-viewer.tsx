@@ -7,20 +7,11 @@ import {
   type RelationListRow,
 } from "@/components/workspace/relation-list-table";
 import { useWorkspace } from "@/hooks/use-workspace";
+import { formatEstimatedRowCount } from "@/lib/utils";
 import type { SchemaViewerPath } from "@/shared/types/workspace";
 
 interface SchemaViewerProps {
   path: SchemaViewerPath;
-}
-
-function formatEstimatedRowCount(
-  value: number | null | undefined,
-): string | null {
-  if (value == null) {
-    return null;
-  }
-
-  return new Intl.NumberFormat().format(value);
 }
 
 export function SchemaViewer({ path }: Readonly<SchemaViewerProps>) {

@@ -1,16 +1,24 @@
-import type { PoolClient } from "pg";
-import type {
-  DeleteRowParams,
-  DeleteRowsParams,
-  DeleteRowsResult,
-  InsertRowParams,
-  InsertRowResult,
-  UpdateCellParams,
-  UpdateCellResult,
-  UpdateRowParams,
-  UpdateRowResult,
+import type { PoolClient, QueryResult } from "pg";
+import {
+  CTID_PATTERN,
+  ROW_HASH_PATTERN,
+  type DeleteRowParams,
+  type DeleteRowsParams,
+  type DeleteRowsResult,
+  type InsertRowParams,
+  type InsertRowResult,
+  type RowLocation,
+  type UpdateCellParams,
+  type UpdateCellResult,
+  type UpdateRowParams,
+  type UpdateRowResult,
 } from "../shared/types/table-data";
 import { quoteIdent, withPoolClient } from "./pg-utils";
+import {
+  rowHashSql,
+  rowLocationSelectSql,
+  splitRowLocations,
+} from "./table-data-utils";
 import { getSettings } from "./settings-store";
 import { bindAndCompile, parseDataQueryOrThrow } from "./query-dsl/prepare";
 
@@ -125,24 +133,148 @@ async function assertEnumCast(
   }
 }
 
+interface RowIdentityParams {
+  schema: string;
+  table: string;
+  pkColumns: string[];
+  pkValues: unknown[];
+  rowLocation?: RowLocation;
+}
+
+/** Where a single-row write finds its row. */
+interface RowTarget {
+  /** The table to write; `ONLY` when the row is found by location. */
+  relationSql: string;
+  whereSql: string;
+  whereValues: unknown[];
+  /** Set when the row is found by `rowLocation`. */
+  byLocation: boolean;
+}
+
 /**
- * Runs an UPDATE that must touch exactly one row, inside its own transaction.
- * A key can match more than one row (an inherited child table holds its own
- * copy of the parent's key), so the row count is checked before COMMIT and
- * any other count rolls the change back.
+ * Builds the WHERE clause for a single-row write, with placeholders numbered
+ * from `firstPlaceholder`. A table without a primary key is matched by
+ * location: the ctid, and a hash of the content that was read, so a slot
+ * that now holds a different row (after VACUUM FULL, or reuse after a
+ * delete) matches nothing. `ONLY` keeps the location from matching a row in
+ * a child table created after the page loaded, since every heap numbers its
+ * own rows.
  */
-async function updateSingleRow(
+function resolveRowTarget(
+  params: RowIdentityParams,
+  firstPlaceholder: number,
+  action: string,
+): RowTarget {
+  const qualifiedTable = `${quoteIdent(params.schema)}.${quoteIdent(params.table)}`;
+
+  if (params.rowLocation !== undefined) {
+    if (params.pkColumns.length > 0 || params.pkValues.length > 0) {
+      throw new Error(
+        `Cannot ${action}: give either a primary key or a row location, not both.`,
+      );
+    }
+    const { ctid, rowHash } = params.rowLocation;
+    if (!CTID_PATTERN.test(ctid) || !ROW_HASH_PATTERN.test(rowHash)) {
+      throw new Error(`Cannot ${action}: invalid row location.`);
+    }
+    const ctidPlaceholder = `$${firstPlaceholder}`;
+    const hashPlaceholder = `$${firstPlaceholder + 1}`;
+    return {
+      relationSql: `ONLY ${qualifiedTable}`,
+      whereSql: `ctid = ${ctidPlaceholder}::tid AND ${rowHashSql(qualifiedTable)} = ${hashPlaceholder}`,
+      whereValues: [ctid, rowHash],
+      byLocation: true,
+    };
+  }
+
+  if (params.pkColumns.length === 0) {
+    throw new Error(
+      `Cannot ${action}: the table has no primary key to target.`,
+    );
+  }
+  if (params.pkColumns.length !== params.pkValues.length) {
+    throw new Error(
+      `Cannot ${action}: pkColumns and pkValues must have the same length.`,
+    );
+  }
+  const whereSql = params.pkColumns
+    .map((col, i) => `${quoteIdent(col)} = $${firstPlaceholder + i}`)
+    .join(" AND ");
+  return {
+    relationSql: qualifiedTable,
+    whereSql,
+    whereValues: params.pkValues,
+    byLocation: false,
+  };
+}
+
+/**
+ * A ctid is only a safe identity in an ordinary table: a view has none, a
+ * foreign table's comes from the remote server, and a partitioned table's
+ * rows live in several heaps. Checked inside the write's transaction.
+ */
+async function assertOrdinaryTable(
   client: PoolClient,
-  sql: string,
+  schema: string,
+  table: string,
+): Promise<void> {
+  const result = await client.query<{ relkind: string }>(
+    `SELECT c.relkind
+     FROM pg_class c
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = $1 AND c.relname = $2`,
+    [schema, table],
+  );
+  if (result.rows[0]?.relkind !== "r") {
+    throw new Error(
+      "Only ordinary tables can find a row by its physical location (ctid).",
+    );
+  }
+}
+
+interface SingleRowResult {
+  row: Record<string, unknown>;
+  /** The row's new location, when the write found it by location. */
+  rowLocation?: RowLocation;
+}
+
+/**
+ * Runs an UPDATE (or DELETE) that must touch exactly one row, inside its own
+ * transaction. A key can match more than one row (an inherited child table
+ * holds its own copy of the parent's key), so the row count is checked
+ * before COMMIT and any other count rolls the change back.
+ *
+ * `statementSql` is the statement up to its WHERE clause, e.g.
+ * `UPDATE ONLY "s"."t" SET "c" = $1`. A row found by location also returns
+ * its new location: an UPDATE writes a new row version somewhere else.
+ */
+async function writeSingleRow(
+  client: PoolClient,
+  statementSql: string,
   values: unknown[],
+  target: RowTarget,
+  identity: RowIdentityParams,
   description: string,
-): Promise<Record<string, unknown>> {
+): Promise<SingleRowResult> {
+  const qualifiedTable = `${quoteIdent(identity.schema)}.${quoteIdent(identity.table)}`;
   await client.query("BEGIN");
   try {
-    const result = await client.query(sql, values);
+    if (target.byLocation) {
+      await assertOrdinaryTable(client, identity.schema, identity.table);
+    }
+    const sql = `${statementSql} WHERE ${target.whereSql}`;
+    const result = target.byLocation
+      ? await client.query<unknown[]>({
+          text: `${sql} RETURNING ${rowLocationSelectSql(qualifiedTable)}, *`,
+          values,
+          rowMode: "array",
+        })
+      : await client.query(`${sql} RETURNING *`, values);
     if (result.rowCount === 0) {
       throw new Error(
-        "Row not found: no rows matched the provided primary key.",
+        target.byLocation
+          ? "Row not found: it was changed, moved or deleted since it was loaded. Refresh and try again."
+          : "Row not found: no rows matched the provided primary key.",
       );
     }
     if (result.rowCount && result.rowCount > 1) {
@@ -151,7 +283,11 @@ async function updateSingleRow(
       );
     }
     await client.query("COMMIT");
-    return result.rows[0] as Record<string, unknown>;
+    if (!target.byLocation) {
+      return { row: result.rows[0] as Record<string, unknown> };
+    }
+    const split = splitRowLocations(result as QueryResult<unknown[]>);
+    return { row: split.rows[0]!, rowLocation: split.rowLocations[0]! };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;
@@ -166,16 +302,13 @@ export async function updateCell(
     throw new Error("Cannot update cell: read-only mode is enabled.");
   }
 
-  if (params.pkColumns.length === 0) {
-    throw new Error(
-      "Cannot update cell: the table has no primary key to target.",
-    );
-  }
-  if (params.pkColumns.length !== params.pkValues.length) {
-    throw new Error(
-      "Cannot update cell: pkColumns and pkValues must have the same length.",
-    );
-  }
+  // The row identity's placeholders follow the new value's `$1`, if any.
+  const firstIdentityPlaceholder = params.setNull ? 1 : 2;
+  const target = resolveRowTarget(
+    params,
+    firstIdentityPlaceholder,
+    "update cell",
+  );
 
   const castInAllowlist = params.setNull || SAFE_PG_CAST.has(params.pgCast);
 
@@ -184,24 +317,24 @@ export async function updateCell(
       await assertEnumCast(client, params.pgCast);
     }
 
-    const qualifiedTable = `${quoteIdent(params.schema)}.${quoteIdent(params.table)}`;
     const columnIdent = quoteIdent(params.column);
     const setClause = params.setNull
       ? `${columnIdent} = NULL`
       : `${columnIdent} = $1::${params.pgCast}`;
 
-    const pkStart = params.setNull ? 1 : 2;
-    const whereClause = params.pkColumns
-      .map((col, i) => `${quoteIdent(col)} = $${pkStart + i}`)
-      .join(" AND ");
-
     const values = params.setNull
-      ? params.pkValues
-      : [params.newValue, ...params.pkValues];
+      ? target.whereValues
+      : [params.newValue, ...target.whereValues];
 
-    const sql = `UPDATE ${qualifiedTable} SET ${setClause} WHERE ${whereClause} RETURNING *`;
-    const row = await updateSingleRow(client, sql, values, "cell update");
-    return { row };
+    const statementSql = `UPDATE ${target.relationSql} SET ${setClause}`;
+    return writeSingleRow(
+      client,
+      statementSql,
+      values,
+      target,
+      params,
+      "cell update",
+    );
   });
 }
 
@@ -223,16 +356,13 @@ export async function updateRow(
     throw new Error("Cannot update row: read-only mode is enabled.");
   }
 
-  if (params.pkColumns.length === 0) {
-    throw new Error(
-      "Cannot update row: the table has no primary key to target.",
-    );
-  }
-  if (params.pkColumns.length !== params.pkValues.length) {
-    throw new Error(
-      "Cannot update row: pkColumns and pkValues must have the same length.",
-    );
-  }
+  // Identity placeholders come after every SET placeholder so numbering is
+  // dense and stable regardless of how many setNull entries appear.
+  const boundChangeCount = params.changes.filter(
+    (change) => !change.setNull,
+  ).length;
+  const target = resolveRowTarget(params, boundChangeCount + 1, "update row");
+
   if (params.changes.length === 0) {
     throw new Error("Cannot update row: no changes to apply.");
   }
@@ -264,8 +394,6 @@ export async function updateRow(
       await assertEnumCast(client, pgCast);
     }
 
-    const qualifiedTable = `${quoteIdent(params.schema)}.${quoteIdent(params.table)}`;
-
     const setParts: string[] = [];
     const setValues: unknown[] = [];
     for (const change of params.changes) {
@@ -280,18 +408,17 @@ export async function updateRow(
       }
     }
 
-    // PK placeholders come after every SET placeholder so numbering is dense
-    // and stable regardless of how many setNull entries appear.
-    const pkStart = setValues.length + 1;
-    const whereClause = params.pkColumns
-      .map((col, i) => `${quoteIdent(col)} = $${pkStart + i}`)
-      .join(" AND ");
+    const values = [...setValues, ...target.whereValues];
 
-    const values = [...setValues, ...params.pkValues];
-
-    const sql = `UPDATE ${qualifiedTable} SET ${setParts.join(", ")} WHERE ${whereClause} RETURNING *`;
-    const row = await updateSingleRow(client, sql, values, "row update");
-    return { row };
+    const statementSql = `UPDATE ${target.relationSql} SET ${setParts.join(", ")}`;
+    return writeSingleRow(
+      client,
+      statementSql,
+      values,
+      target,
+      params,
+      "row update",
+    );
   });
 }
 
@@ -429,12 +556,19 @@ export async function deleteRow(params: DeleteRowParams): Promise<void> {
     throw new Error("Cannot delete row: read-only mode is enabled.");
   }
 
+  // Primary key only: its one caller undoes an insert, and an inserted row
+  // in a table without a primary key is not offered an Undo.
+  const target = resolveRowTarget(params, 1, "delete row");
+
   await withPoolClient(params.connectionId, async (client) => {
-    const qualifiedTable = `${quoteIdent(params.schema)}.${quoteIdent(params.table)}`;
-    const whereClause = params.pkColumns
-      .map((col, i) => `${quoteIdent(col)} = $${i + 1}`)
-      .join(" AND ");
-    const sql = `DELETE FROM ${qualifiedTable} WHERE ${whereClause} RETURNING *`;
-    await updateSingleRow(client, sql, params.pkValues, "row delete");
+    const statementSql = `DELETE FROM ${target.relationSql}`;
+    await writeSingleRow(
+      client,
+      statementSql,
+      target.whereValues,
+      target,
+      params,
+      "row delete",
+    );
   });
 }
